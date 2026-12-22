@@ -1,6 +1,7 @@
 package bluefile
 
 import (
+	"encoding/binary"
 	"math"
 	"testing"
 	"unsafe"
@@ -185,5 +186,11 @@ func TestConvertFileDataIgnoresTrailingPartialAtom(t *testing.T) {
 	out := ConvertFileData([]byte{1, 0, 2}, "SI")
 	if len(out) != 1 || out[0] != 1 {
 		t.Fatalf("ConvertFileData trailing partial = %v, want [1]", out)
+	}
+}
+
+func TestBlueHeaderSize(t *testing.T) {
+	if got := binary.Size(BlueHeader{}); got != 512 {
+		t.Errorf("BlueHeader is %d bytes, want 512", got)
 	}
 }

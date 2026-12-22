@@ -2,21 +2,25 @@ package api
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
 	"github.com/labstack/echo/v4"
-	minio "github.com/minio/minio-go/v7"
+	"github.com/minio/minio-go/v7"
+
 	"github.com/spectriclabs/sigplot-data-service/internal/bluefile"
 	"github.com/spectriclabs/sigplot-data-service/internal/config"
 	"github.com/spectriclabs/sigplot-data-service/internal/sds"
-	"io"
-	"io/ioutil"
-	"log"
-	"net/http"
-	"os"
-	"path"
-	"strings"
 )
 
+// safeFileLocation leaves out paths and credentials.
 type safeFileLocation struct {
 	LocationName string `json:"location_name"`
 	LocationType string `json:"location_type"`
@@ -25,100 +29,60 @@ type safeFileLocation struct {
 func (a *API) GetBluefileHeader(c echo.Context) error {
 	filePath := c.Param("*")
 	locationName := c.Param("location")
-	reader, err := sds.OpenDataSource(a.Cfg, a.Cache, locationName, filePath)
+	source, err := sds.FindSource(c.Request().Context(), a.Cfg, a.Cache, locationName, filePath)
 	if err != nil {
 		return c.String(http.StatusBadRequest, err.Error())
 	}
-	if closer, ok := reader.(io.Closer); ok {
-		defer closer.Close()
+	if !strings.Contains(filePath, ".tmp") && !strings.Contains(filePath, ".prm") {
+		return c.String(http.StatusBadRequest, "can only return headers for bluefiles (.tmp or .prm)")
+	}
+	file, err := source.Open()
+	if err != nil {
+		return c.String(http.StatusBadRequest, err.Error())
+	}
+	defer func() { _ = file.Close() }()
+
+	var bluefileheader bluefile.BlueHeader
+	if err := binary.Read(file, binary.LittleEndian, &bluefileheader); err != nil {
+		return err
 	}
 
-	if strings.Contains(filePath, ".tmp") || strings.Contains(filePath, ".prm") {
-		c.Logger().Infof("Opening %s for file header mode", filePath)
+	blueShort := bluefile.BlueHeaderShortenedFields{
+		Version:   string(bluefileheader.Version[:]),
+		HeadRep:   string(bluefileheader.HeadRep[:]),
+		DataRep:   string(bluefileheader.DataRep[:]),
+		Detached:  bluefileheader.Detached,
+		Protected: bluefileheader.Protected,
+		Pipe:      bluefileheader.Pipe,
+		ExtStart:  bluefileheader.ExtStart,
+		DataStart: bluefileheader.DataStart,
+		DataSize:  bluefileheader.DataSize,
+		FileType:  bluefileheader.FileType,
+		Format:    string(bluefileheader.Format[:]),
+		Flagmask:  bluefileheader.Flagmask,
+		Timecode:  bluefileheader.Timecode,
+		Xstart:    bluefileheader.Xstart,
+		Xdelta:    bluefileheader.Xdelta,
+		Xunits:    bluefileheader.Xunits,
+		Subsize:   bluefileheader.Subsize,
+		Ystart:    bluefileheader.Ystart,
+		Ydelta:    bluefileheader.Ydelta,
+		Yunits:    bluefileheader.Yunits,
+	}
 
-		var bluefileheader bluefile.BlueHeader
-		err := binary.Read(reader, binary.LittleEndian, &bluefileheader)
-		if err != nil {
-			return err
-		}
-
-		blueShort := bluefile.BlueHeaderShortenedFields{
-			Version:   string(bluefileheader.Version[:]),
-			HeadRep:   string(bluefileheader.HeadRep[:]),
-			DataRep:   string(bluefileheader.DataRep[:]),
-			Detached:  bluefileheader.Detached,
-			Protected: bluefileheader.Protected,
-			Pipe:      bluefileheader.Pipe,
-			ExtStart:  bluefileheader.ExtStart,
-			DataStart: bluefileheader.DataStart,
-			DataSize:  bluefileheader.DataSize,
-			FileType:  bluefileheader.FileType,
-			Format:    string(bluefileheader.Format[:]),
-			Flagmask:  bluefileheader.Flagmask,
-			Timecode:  bluefileheader.Timecode,
-			Xstart:    bluefileheader.Xstart,
-			Xdelta:    bluefileheader.Xdelta,
-			Xunits:    bluefileheader.Xunits,
-			Subsize:   bluefileheader.Subsize,
-			Ystart:    bluefileheader.Ystart,
-			Ydelta:    bluefileheader.Ydelta,
-			Yunits:    bluefileheader.Yunits,
-		}
-
-		blueShort.Spa = bluefile.SPA[string(blueShort.Format[0])]
-		blueShort.Bps = bluefile.BPS[string(blueShort.Format[1])]
-		blueShort.Bpa = float64(blueShort.Spa) * blueShort.Bps
-		if blueShort.FileType == 1000 {
-			blueShort.Ape = 1
-		} else {
-			blueShort.Ape = int(blueShort.Subsize)
-		}
-
-		blueShort.Bpe = float64(blueShort.Ape) * blueShort.Bpa
-		log.Println("Computing Size", blueShort.DataSize, blueShort.Bpa, blueShort.Ape)
-		blueShort.Size = int(blueShort.DataSize / (blueShort.Bpa * float64(blueShort.Ape)))
-
-		return c.JSON(http.StatusOK, blueShort)
+	blueShort.Spa = bluefile.SPA[string(blueShort.Format[0])]
+	blueShort.Bps = bluefile.BPS[string(blueShort.Format[1])]
+	blueShort.Bpa = float64(blueShort.Spa) * blueShort.Bps
+	if blueShort.FileType == 1000 {
+		blueShort.Ape = 1
 	} else {
-		err := fmt.Errorf("can only return headers for bluefiles (.tmp or .prm)")
-		return c.String(http.StatusBadRequest, err.Error())
-	}
-}
-
-func (a *API) GetFileContents(c echo.Context, locationName string, filePath string) error {
-	reader, err := sds.OpenDataSource(a.Cfg, a.Cache, locationName, filePath)
-	if err != nil {
-		c.Logger().Error(err)
-		if sds.IsInvalidPath(err) {
-			return c.String(http.StatusBadRequest, err.Error())
-		}
-		return c.String(http.StatusInternalServerError, err.Error())
-	}
-	if closer, ok := reader.(io.Closer); ok {
-		defer closer.Close()
+		blueShort.Ape = int(blueShort.Subsize)
 	}
 
-	return c.Stream(http.StatusOK, sds.ContentTypeForPath(filePath), reader)
-}
+	blueShort.Bpe = float64(blueShort.Ape) * blueShort.Bpa
+	blueShort.Size = int(blueShort.DataSize / (blueShort.Bpa * float64(blueShort.Ape)))
 
-func (a *API) GetDirectoryContents(c echo.Context, directoryPath string) error {
-	files, err := ioutil.ReadDir(directoryPath)
-	if err != nil {
-		c.Logger().Error(err)
-		return c.String(http.StatusBadRequest, err.Error())
-	}
-	filelist := make([]sds.File, len(files))
-
-	for i, file := range files {
-		filelist[i].Filename = file.Name()
-		if file.IsDir() {
-			filelist[i].Type = "directory"
-		} else {
-			filelist[i].Type = "file"
-		}
-	}
-
-	return c.JSON(http.StatusOK, filelist)
+	return c.JSON(http.StatusOK, blueShort)
 }
 
 func (a *API) GetFileLocations(c echo.Context) error {
@@ -132,112 +96,109 @@ func (a *API) GetFileLocations(c echo.Context) error {
 	return c.JSON(200, locations)
 }
 
+// GetFileOrDirectory returns a file's contents, or lists a directory.
 func (a *API) GetFileOrDirectory(c echo.Context) error {
 	filePath := c.Param("*")
 	locationName := c.Param("location")
-
-	// Find the configured location corresponding
-	// to `locationName`
-	var currentLocation config.Location
-	for i := range a.Cfg.LocationDetails {
-		if a.Cfg.LocationDetails[i].LocationName == locationName {
-			c.Logger().Debugf(
-				"Found location %s in configured locations",
-				locationName,
-			)
-			currentLocation = a.Cfg.LocationDetails[i]
-		}
+	location, ok := a.Cfg.FindLocation(locationName)
+	if !ok {
+		return c.String(http.StatusBadRequest, fmt.Sprintf("couldn't find location %s", locationName))
 	}
-
-	if currentLocation.LocationName != locationName {
-		err := fmt.Errorf("couldn't find location %s", locationName)
-		return c.String(http.StatusBadRequest, err.Error())
-	}
-
-	switch currentLocation.LocationType {
+	switch location.LocationType {
 	case "localFile":
-		joinedFilePath, err := sds.ResolvePath(currentLocation.Path, filePath)
-		if err != nil {
-			return c.String(http.StatusBadRequest, err.Error())
-		}
-
-		// Make sure the joined path exists
-		fi, err := os.Stat(joinedFilePath)
-		if err != nil {
-			err := fmt.Errorf("error reading path %s: %s", joinedFilePath, err)
-			return c.String(http.StatusBadRequest, err.Error())
-		}
-
-		// If the URL is to a file, use raw mode to return file contents
-		mode := fi.Mode()
-		if mode.IsRegular() {
-			c.Logger().Info("Path is a file; returning contents in raw mode")
-			return a.GetFileContents(c, locationName, filePath)
-		} else {
-			// Otherwise, it is likely a directory
-			c.Logger().Info("Path is a directory; returning directory listing")
-			return a.GetDirectoryContents(c, joinedFilePath)
-		}
-
+		return getLocal(c, location, filePath)
 	case "minio":
-		objectKey, err := sds.ResolveObjectKey(currentLocation.Path, filePath)
-		if err != nil {
-			return c.String(http.StatusBadRequest, err.Error())
-		}
-		prefix, err := sds.ObjectListPrefix(currentLocation.Path, filePath)
-		if err != nil {
-			return c.String(http.StatusBadRequest, err.Error())
-		}
-		minioClient, err := sds.MinioClientForLocation(currentLocation)
-		if err != nil {
-			log.Println("Error establishing connection to MinIO", err)
-			return c.String(http.StatusInternalServerError, err.Error())
-		}
-
-		ctx := c.Request().Context()
-
-		// If filePath is non-empty, try to get it as a file first
-		if filePath != "" && !strings.HasSuffix(filePath, "/") {
-			objectFd, err := minioClient.GetObject(ctx, currentLocation.MinioBucket, objectKey, minio.GetObjectOptions{})
-			if err == nil {
-				_, statErr := objectFd.Stat()
-				if statErr == nil {
-					defer objectFd.Close()
-					return c.Stream(http.StatusOK, sds.ContentTypeForPath(filePath), objectFd)
-				}
-				objectFd.Close()
-			}
-		}
-		// List directory contents
-		objectCh := minioClient.ListObjects(ctx, currentLocation.MinioBucket, minio.ListObjectsOptions{
-			Prefix:    prefix,
-			Recursive: false,
-		})
-
-		filelist := []sds.File{}
-		for object := range objectCh {
-			if object.Err != nil {
-				log.Println("Error listing MinIO objects", object.Err)
-				return c.String(http.StatusInternalServerError, object.Err.Error())
-			}
-			if object.Key == prefix {
-				continue
-			}
-			var f sds.File
-			name := path.Base(strings.TrimSuffix(object.Key, "/"))
-			f.Filename = name
-			if strings.HasSuffix(object.Key, "/") {
-				f.Type = "directory"
-			} else {
-				f.Type = "file"
-			}
-			filelist = append(filelist, f)
-		}
-
-		return c.JSON(http.StatusOK, filelist)
-
+		return getMinio(c, location, filePath)
 	default:
-		err := fmt.Errorf("listing files not supported for location type: %s", currentLocation.LocationType)
+		return c.String(http.StatusBadRequest, fmt.Sprintf("listing files not supported for location type: %s", location.LocationType))
+	}
+}
+
+func getLocal(c echo.Context, location config.Location, filePath string) error {
+	fullPath, err := sds.ResolvePath(location.Path, filePath)
+	if err != nil {
 		return c.String(http.StatusBadRequest, err.Error())
 	}
+	info, err := os.Stat(fullPath)
+	if err != nil {
+		c.Logger().Error(err)
+		return c.String(http.StatusBadRequest, fmt.Sprintf("error reading path %s", filePath))
+	}
+	if info.Mode().IsRegular() {
+		file, err := os.Open(fullPath)
+		if err != nil {
+			c.Logger().Error(err)
+			return c.String(http.StatusBadRequest, fmt.Sprintf("error reading path %s", filePath))
+		}
+		defer func() { _ = file.Close() }()
+		return serveFile(c, filePath, sds.FileVersion(info), info.ModTime(), file)
+	}
+
+	entries, err := os.ReadDir(fullPath)
+	if err != nil {
+		c.Logger().Error(err)
+		return c.String(http.StatusBadRequest, fmt.Sprintf("error reading path %s", filePath))
+	}
+	files := make([]sds.File, 0, len(entries))
+	for _, entry := range entries {
+		file := sds.File{Filename: entry.Name(), Type: "file"}
+		if entry.IsDir() {
+			file.Type = "directory"
+		}
+		files = append(files, file)
+	}
+	return c.JSON(http.StatusOK, files)
+}
+
+func getMinio(c echo.Context, location config.Location, filePath string) error {
+	ctx := c.Request().Context()
+
+	// A path without a trailing slash could be an object or a directory.
+	var objectErr error
+	if filePath != "" && !strings.HasSuffix(filePath, "/") {
+		object, info, err := sds.OpenObject(ctx, location, filePath)
+		if err == nil {
+			defer func() { _ = object.Close() }()
+			return serveFile(c, filePath, info.ETag, info.LastModified, object)
+		}
+		objectErr = err
+	}
+
+	files, err := sds.ListObjects(ctx, location, filePath)
+	if errors.Is(err, fs.ErrNotExist) && objectErr != nil {
+		err = objectErr // it's not a directory either, so this says more
+	}
+	if err != nil {
+		c.Logger().Error(err)
+		return c.String(minioStatus(err), err.Error())
+	}
+	return c.JSON(http.StatusOK, files)
+}
+
+func minioStatus(err error) int {
+	if sds.IsInvalidPath(err) {
+		return http.StatusBadRequest
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return http.StatusNotFound
+	}
+	switch minio.ToErrorResponse(err).Code {
+	case "NoSuchKey", "NoSuchBucket":
+		return http.StatusNotFound
+	case "AccessDenied":
+		return http.StatusForbidden
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
+// serveFile sends a file's contents. ServeContent also answers HEAD and range
+// requests, and spares clients that already have this version.
+func serveFile(c echo.Context, filePath, version string, modified time.Time, contents io.ReadSeeker) error {
+	header := c.Response().Header()
+	header.Set(echo.HeaderContentType, sds.ContentTypeForPath(filePath))
+	header.Set(echo.HeaderCacheControl, "no-cache") // reuse it, but ask first
+	header.Set("ETag", strconv.Quote(version))
+	http.ServeContent(c.Response(), c.Request(), filePath, modified, contents)
+	return nil
 }

@@ -70,7 +70,7 @@ type BlueHeader struct {
 	Ystart    float64    // Abscissa (row) start
 	Ydelta    float64    // Increment between frames
 	Yunits    int32      // Abscissa (row) unit code
-	Adjunct   [216]byte  // Type-specific adjunct union (See bel
+	Adjunct   [212]byte  // Rest of the type-specific adjunct, which starts at Xstart
 }
 
 type BlueHeaderShortenedFields struct {

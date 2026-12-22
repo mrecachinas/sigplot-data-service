@@ -2,21 +2,15 @@ package sds
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"fmt"
-	"github.com/minio/minio-go/v7"
 	"github.com/spectriclabs/sigplot-data-service/internal/bluefile"
-	"github.com/spectriclabs/sigplot-data-service/internal/cache"
-	"github.com/spectriclabs/sigplot-data-service/internal/config"
 	"github.com/spectriclabs/sigplot-data-service/internal/image"
 	"io"
 	"log"
 	"math"
-	"os"
 	"runtime"
 	"sync"
-	"time"
 )
 
 func IntInSlice(a int, list []int) bool {
@@ -84,113 +78,6 @@ func ProcessLine(outData []float64, outLineNum int, done chan bool, dataRequest 
 
 	image.DownSampleLineInX(realData, dataRequest.Outxsize, dataRequest.Transform, outData, outLineNum)
 	done <- true
-}
-
-func OpenDataSource(cfg *config.Config, sdsCache *cache.Cache, locationName string, filePath string) (io.ReadSeeker, error) {
-	var currentLocation config.Location
-	for i := range cfg.LocationDetails {
-		if cfg.LocationDetails[i].LocationName == locationName {
-			currentLocation = cfg.LocationDetails[i]
-		}
-	}
-	switch currentLocation.LocationType {
-	case "localFile":
-		fullFilepath, err := ResolvePath(currentLocation.Path, filePath)
-		if err != nil {
-			return nil, err
-		}
-		log.Println("Reading Local File. LocationName=", locationName, "fullPath=", fullFilepath)
-		file, err := os.Open(fullFilepath)
-		if err != nil {
-			log.Println("Error opening File,", err)
-			return nil, err
-		}
-		reader := io.ReadSeeker(file)
-		return reader, nil
-	case "minio":
-		start := time.Now()
-		fullFilepath, err := ResolveObjectKey(currentLocation.Path, filePath)
-		if err != nil {
-			return nil, err
-		}
-		cacheFileName := cache.UrlToCacheFileName(fmt.Sprintf("sds_%s%s", currentLocation.MinioBucket, fullFilepath))
-		var file io.ReadSeeker
-		if cfg.UseCache {
-			file, err = sdsCache.GetItemFromCache(cacheFileName, "miniocache/")
-			if err == nil {
-				if cachedFile, ok := file.(*os.File); ok {
-					fi, statErr := cachedFile.Stat()
-					if statErr != nil {
-						cachedFile.Close()
-						return nil, statErr
-					}
-					if fi.Size() <= 0 {
-						cachedFile.Close()
-						return nil, fmt.Errorf("cached minio object %s is empty", fullFilepath)
-					}
-				}
-			}
-		} else {
-			err = os.ErrNotExist
-		}
-		if err != nil {
-			log.Println("Minio File not in local file Cache, Need to fetch")
-			minioClient, err := MinioClientForLocation(currentLocation)
-			elapsed := time.Since(start)
-			log.Println(" Time to Make connection ", elapsed)
-			if err != nil {
-				log.Println("Error Establishing Connection to Minio", err)
-				return nil, err
-			}
-
-			start = time.Now()
-			ctx := context.Background()
-			object, err := minioClient.GetObject(ctx, currentLocation.MinioBucket, fullFilepath, minio.GetObjectOptions{})
-			if err != nil {
-				log.Println("Error getting Minio object", err)
-				return nil, err
-			}
-			defer object.Close()
-
-			fi, err := object.Stat()
-			if err != nil {
-				log.Println("Error statting Minio object", err)
-				return nil, err
-			}
-			if fi.Size <= 0 {
-				err := fmt.Errorf("minio object %s is empty", fullFilepath)
-				log.Println(err)
-				return nil, err
-			}
-			fileData, readerr := io.ReadAll(object)
-			if readerr != nil || int64(len(fileData)) != fi.Size {
-				log.Println("Error Reading File from from Minio", readerr)
-				log.Println("Expected Bytes: ", fi.Size, "Got Bytes", len(fileData))
-				if readerr != nil {
-					return nil, readerr
-				}
-				return nil, fmt.Errorf("short read from minio object %s", fullFilepath)
-			}
-
-			if cfg.UseCache {
-				if err := sdsCache.PutItemInCache(cacheFileName, "miniocache/", fileData); err != nil {
-					log.Println("Error writing Minio Cache File,", err)
-					return nil, err
-				}
-			}
-			return bytes.NewReader(fileData), nil
-		}
-
-		elapsed := time.Since(start)
-		log.Println("Time to Get Minio File ", elapsed)
-
-		return file, nil
-
-	default:
-		err := fmt.Errorf("unsupported location type %s in %s", currentLocation.LocationType, currentLocation.LocationName)
-		return nil, err
-	}
-
 }
 
 func ProcessRequest(dataRequest RdsRequest) []byte {

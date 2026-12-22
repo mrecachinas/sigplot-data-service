@@ -129,25 +129,23 @@ func SetupCache(cacheLocation string, cachePollingInterval int, cacheMaxBytes in
 		log.Println("Error Creating Cache File Directory: ", cacheLocation, err)
 		return
 	}
-	outputFilesDir := filepath.Join(cacheLocation, "outputFiles/")
-	err = os.MkdirAll(outputFilesDir, 0755)
+	outputPath := filepath.Join(cacheLocation, cache.OutputDir)
+	err = os.MkdirAll(outputPath, 0755)
 	if err != nil {
 		log.Println("Error Creating Cache File/outputFiles Directory ", cacheLocation, err)
 		return
 	}
 
-	miniocache := filepath.Join(cacheLocation, "miniocache/")
-	err = os.MkdirAll(miniocache, 0755)
+	objectPath := filepath.Join(cacheLocation, cache.ObjectDir)
+	err = os.MkdirAll(objectPath, 0755)
 	if err != nil {
 		log.Println("Error Creating Cache File/miniocache Directory ", cacheLocation, err)
 		return
 	}
 
 	// Launch a seperate routine to monitor the cache size
-	outputPath := filepath.Join(cacheLocation, "outputFiles/")
-	minioPath := filepath.Join(cacheLocation, "miniocache/")
 	go cache.CheckCache(outputPath, cachePollingInterval, cacheMaxBytes)
-	go cache.CheckCache(minioPath, cachePollingInterval, cacheMaxBytes)
+	go cache.CheckCache(objectPath, cachePollingInterval, cacheMaxBytes)
 }
 
 func ParseSDSConfigFile(cfgfile string) []config.Location {

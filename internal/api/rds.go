@@ -79,7 +79,11 @@ func (a *API) GetRDSTile(c echo.Context) error {
 	)
 
 	start := time.Now()
-	cacheFileName := cache.UrlToCacheFileName(c.Request().URL.String())
+	source, err := sds.FindSource(c.Request().Context(), a.Cfg, a.Cache, c.Param("location"), tileRequest.FileName)
+	if err != nil {
+		return c.String(http.StatusBadRequest, err.Error())
+	}
+	cacheFileName := cache.FileName(c.Request().URL.String(), source.ID)
 	var fileMetaDataJSON []byte
 
 	// Check if request has been previously processed and is in cache. If not process Request.
@@ -87,13 +91,13 @@ func (a *API) GetRDSTile(c echo.Context) error {
 
 	// If the output is not already in the cache then read the data file and do the processing.
 	if !inCache {
-		var openErr error
 		c.Logger().Info("RDS Request not in Cache, computing result")
-		locationName := c.Param("location")
-		tileRequest.Reader, openErr = sds.OpenDataSource(a.Cfg, a.Cache, locationName, tileRequest.FileName)
-		if openErr != nil {
-			return c.String(http.StatusBadRequest, openErr.Error())
+		file, err := source.Open()
+		if err != nil {
+			return c.String(http.StatusBadRequest, err.Error())
 		}
+		defer func() { _ = file.Close() }()
+		tileRequest.Reader = file
 		tileRequest.ReaderMutex = &sync.Mutex{}
 
 		if strings.Contains(tileRequest.FileName, ".tmp") || strings.Contains(tileRequest.FileName, ".prm") {
@@ -157,9 +161,7 @@ func (a *API) GetRDSTile(c echo.Context) error {
 		if marshalError != nil {
 			return marshalError
 		}
-		if err := a.putCachedOutput(cacheFileName, data, fileMDataJSON); err != nil {
-			return err
-		}
+		a.putCachedOutput(cacheFileName, data, fileMDataJSON)
 		fileMetaDataJSON = fileMDataJSON
 	} else {
 		c.Logger().Info("Request in cache - returning data from cache")

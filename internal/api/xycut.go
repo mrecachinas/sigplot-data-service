@@ -77,23 +77,25 @@ func (a *API) GetRDSXYCut(c echo.Context) error {
 		rdsRequest.Outzsize,
 	)
 
-	var err error
 	start := time.Now()
-	cacheFileName := cache.UrlToCacheFileName(c.Request().URL.String())
+	source, err := sds.FindSource(c.Request().Context(), a.Cfg, a.Cache, locationName, filename)
+	if err != nil {
+		return c.String(http.StatusBadRequest, err.Error())
+	}
+	cacheFileName := cache.FileName(c.Request().URL.String(), source.ID)
 	var fileMetaDataJSON []byte
 	// Check if request has been previously processed and is in cache. If not process request.
 	data, fileMetaDataJSON, inCache = a.getCachedOutput(cacheFileName)
-	if !inCache && a.Cfg.UseCache {
-		c.Logger().Error("Unable to get data from cache")
-	}
 
 	// If the output is not already in the cache then read the data file and do the processing.
 	if !inCache {
 		c.Logger().Info("RDS request not in cache, computing result")
-		rdsRequest.Reader, err = sds.OpenDataSource(a.Cfg, a.Cache, locationName, filename)
+		file, err := source.Open()
 		if err != nil {
 			return c.String(http.StatusBadRequest, err.Error())
 		}
+		defer func() { _ = file.Close() }()
+		rdsRequest.Reader = file
 		rdsRequest.ReaderMutex = &sync.Mutex{}
 
 		if strings.Contains(rdsRequest.FileName, ".tmp") || strings.Contains(rdsRequest.FileName, ".prm") {
@@ -181,9 +183,7 @@ func (a *API) GetRDSXYCut(c echo.Context) error {
 		if marshalError != nil {
 			return marshalError
 		}
-		if err := a.putCachedOutput(cacheFileName, data, fileMDataJSON); err != nil {
-			return err
-		}
+		a.putCachedOutput(cacheFileName, data, fileMDataJSON)
 		fileMetaDataJSON = fileMDataJSON
 	}
 

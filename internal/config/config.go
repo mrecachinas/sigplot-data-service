@@ -23,3 +23,14 @@ type Location struct {
 	MinioSecretKey string `json:"minio_secret_key,omitempty"`
 	MinioUseSSL    bool   `json:"minio_use_ssl,omitempty"`
 }
+
+// FindLocation returns the location with the given name. If several share it,
+// the last one wins.
+func (c *Config) FindLocation(name string) (location Location, ok bool) {
+	for _, l := range c.LocationDetails {
+		if l.LocationName == name {
+			location, ok = l, true
+		}
+	}
+	return location, ok
+}

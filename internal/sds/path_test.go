@@ -1,17 +1,8 @@
 package sds
 
 import (
-	"io"
-	"log"
-	"net/http"
-	"net/http/httptest"
-	"os"
 	"path/filepath"
-	"strings"
 	"testing"
-
-	"github.com/spectriclabs/sigplot-data-service/internal/cache"
-	"github.com/spectriclabs/sigplot-data-service/internal/config"
 )
 
 func TestResolvePath(t *testing.T) {
@@ -98,120 +89,6 @@ func BenchmarkResolvePath(b *testing.B) {
 		if _, err := ResolvePath(base, "dir/file.tmp"); err != nil {
 			b.Fatal(err)
 		}
-	}
-}
-
-func BenchmarkOpenDataSourceLocal(b *testing.B) {
-	prevLog := log.Writer()
-	log.SetOutput(io.Discard)
-	defer log.SetOutput(prevLog)
-
-	root := b.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "file.tmp"), []byte("blue data"), 0644); err != nil {
-		b.Fatal(err)
-	}
-	cfg := &config.Config{
-		LocationDetails: []config.Location{
-			{LocationName: "local", LocationType: "localFile", Path: root},
-		},
-	}
-	sdsCache := &cache.Cache{Location: filepath.Join(root, "cache") + string(os.PathSeparator)}
-
-	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		reader, err := OpenDataSource(cfg, sdsCache, "local", "file.tmp")
-		if err != nil {
-			b.Fatal(err)
-		}
-		if closer, ok := reader.(io.Closer); ok {
-			_ = closer.Close()
-		}
-	}
-}
-
-func TestOpenDataSourceMinioNoCache(t *testing.T) {
-	body := []byte("blue data")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Has("location") {
-			_, _ = w.Write([]byte(`<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></LocationConstraint>`))
-			return
-		}
-		if !strings.HasSuffix(r.URL.Path, "/root/file.tmp") {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Length", "9")
-		w.Header().Set("Last-Modified", "Mon, 02 Jan 2006 15:04:05 GMT")
-		w.Header().Set("ETag", `"etag"`)
-		if r.Method == http.MethodHead {
-			return
-		}
-		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		_, _ = w.Write(body)
-	}))
-	defer server.Close()
-
-	cfg := &config.Config{
-		UseCache: false,
-		LocationDetails: []config.Location{
-			{
-				LocationName:   "minio",
-				LocationType:   "minio",
-				Path:           "root",
-				MinioBucket:    "bucket",
-				Location:       server.Listener.Addr().String(),
-				MinioAccessKey: "access",
-				MinioSecretKey: "secret",
-			},
-		},
-	}
-
-	reader, err := OpenDataSource(cfg, &cache.Cache{Location: "cache/"}, "minio", "file.tmp")
-	if err != nil {
-		t.Fatalf("OpenDataSource error = %v", err)
-	}
-	got, err := io.ReadAll(reader)
-	if err != nil {
-		t.Fatalf("ReadAll error = %v", err)
-	}
-	if string(got) != string(body) {
-		t.Fatalf("OpenDataSource data = %q, want %q", got, body)
-	}
-}
-
-func TestOpenDataSourceMinioMissingDoesNotCache(t *testing.T) {
-	server := httptest.NewServer(http.NotFoundHandler())
-	defer server.Close()
-
-	cacheDir := t.TempDir() + string(os.PathSeparator)
-	cfg := &config.Config{
-		UseCache:      true,
-		CacheLocation: cacheDir,
-		LocationDetails: []config.Location{
-			{
-				LocationName:   "minio-missing",
-				LocationType:   "minio",
-				MinioBucket:    "bucket",
-				Location:       server.Listener.Addr().String(),
-				MinioAccessKey: "access",
-				MinioSecretKey: "secret",
-			},
-		},
-	}
-
-	reader, err := OpenDataSource(cfg, &cache.Cache{Location: cacheDir}, "minio-missing", "missing.tmp")
-	if err == nil {
-		t.Fatalf("OpenDataSource returned reader %v and nil error", reader)
-	}
-	entries, readErr := os.ReadDir(filepath.Join(cacheDir, "miniocache"))
-	if readErr != nil && !os.IsNotExist(readErr) {
-		t.Fatalf("ReadDir cache error = %v", readErr)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("cache entries = %d, want 0", len(entries))
 	}
 }
 
