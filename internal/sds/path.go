@@ -64,8 +64,13 @@ func ObjectListPrefix(base, userPath string) (string, error) {
 	return prefix + "/", nil
 }
 
+// IsBlueFile says whether a file is a BLUE file, going by its name.
+func IsBlueFile(filePath string) bool {
+	return strings.Contains(filePath, ".tmp") || strings.Contains(filePath, ".prm")
+}
+
 func ContentTypeForPath(filePath string) string {
-	if strings.Contains(filePath, ".tmp") || strings.Contains(filePath, ".prm") {
+	if IsBlueFile(filePath) {
 		return "application/bluefile"
 	}
 	return "application/binary"

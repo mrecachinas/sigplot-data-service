@@ -35,12 +35,7 @@ func testServerWithCache(t testing.TB, cacheLocation string, locations ...config
 	t.Cleanup(a.Wait) // before the cache is deleted
 	e := echo.New()
 	e.Logger.SetOutput(io.Discard)
-	e.GET("/sds/fs", a.GetFileLocations)
-	e.Match([]string{http.MethodGet, http.MethodHead}, "/sds/fs/:location/*", a.GetFileOrDirectory)
-	e.GET("/sds/hdr/:location/*", a.GetBluefileHeader)
-	e.GET("/sds/rdstile/:tileXsize/:tileYsize/:decXMode/:decYMode/:tileX/:tileY/:location/*", a.GetRDSTile)
-	e.GET("/sds/:cuttype/:x1/:y1/:x2/:y2/:outxsize/:outysize/:location/*", a.GetRDSXYCut)
-	e.GET("/sds/lds/:x1/:x2/:outxsize/:outzsize/:location/*", a.GetLDS)
+	a.Routes(e)
 	return e, a
 }
 

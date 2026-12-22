@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io/ioutil"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/labstack/echo-contrib/prometheus"
@@ -18,7 +18,6 @@ import (
 	"github.com/spectriclabs/sigplot-data-service/internal/api"
 	"github.com/spectriclabs/sigplot-data-service/internal/cache"
 	"github.com/spectriclabs/sigplot-data-service/internal/config"
-	"github.com/spectriclabs/sigplot-data-service/internal/sds"
 	"github.com/spectriclabs/sigplot-data-service/ui"
 	"github.com/spf13/pflag"
 )
@@ -26,8 +25,6 @@ import (
 func Run() {
 	cfg := ParseCLI()
 	cfg.LocationDetails = ParseSDSConfigFile(cfg.ConfigFile)
-
-	sds.ResetZminzmaxFileMap()
 
 	if cfg.UseCache {
 		SetupCache(
@@ -43,24 +40,27 @@ func Run() {
 	// Setup HTTP server
 	e := SetupServer(sdsapi)
 
-	// Run server
-	address := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
+	// Run server until interrupted. Docker and Kubernetes stop containers with
+	// SIGTERM.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	failed := make(chan error, 1)
 	go func() {
-		if err := e.Start(address); err != nil {
-			e.Logger.Info("Shutting down the server")
-		}
+		failed <- e.Start(fmt.Sprintf("%s:%d", cfg.Host, cfg.Port))
 	}()
+	select {
+	case err := <-failed:
+		log.Fatalln("Error running the server:", err)
+	case <-ctx.Done():
+		stop() // a second signal kills the server
+	}
 
-	// Wait for interrupt signal to gracefully shutdown the server with a timeout of 10 seconds.
-	// Use a buffered channel to avoid missing signals as recommended for signal.Notify
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, os.Interrupt)
-	<-quit
+	// Let requests finish, for up to 10 seconds
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := e.Shutdown(ctx); err != nil {
-		e.Logger.Fatal(err)
+		log.Fatalln("Error shutting down:", err)
 	}
+	sdsapi.Wait()
 }
 
 func ParseCLI() config.Config {
@@ -73,7 +73,7 @@ func ParseCLI() config.Config {
 	pflag.StringVarP(&cfg.CacheLocation, "cache-location", "C", "./sdscache/", "Where the cache will be stored")
 	pflag.IntVarP(&cfg.CachePollingInterval, "cache-polling-interval", "P", 60, "How often to check the cache (in seconds)")
 	pflag.Int64VarP(&cfg.CacheMaxBytes, "cache-max-bytes", "m", 100000000, "How large to allow the cache to be")
-	pflag.IntVarP(&cfg.MaxBytesZminZmax, "max-bytes-zmin-zmax", "z", 1000000, "")
+	pflag.IntVarP(&cfg.MaxBytesZminZmax, "max-bytes-zmin-zmax", "z", 4000000, "How much of a file to read to find its zmin and zmax. Bigger files are sampled")
 	pflag.Parse()
 
 	return cfg
@@ -89,18 +89,7 @@ func SetupServer(api *api.API) *echo.Echo {
 	e.Use(middleware.Logger())
 	e.Use(middleware.Recover())
 
-	// File-specific routes
-	e.GET("/sds/fs", api.GetFileLocations)
-	e.GET("/sds/fs/:location/*", api.GetFileOrDirectory)
-	e.GET("/sds/hdr/:location/*", api.GetBluefileHeader)
-
-	// Data-service routes
-	e.GET(
-		"/sds/rdstile/:tileXsize/:tileYsize/:decXMode/:decYMode/:tileX/:tileY/:location/*",
-		api.GetRDSTile,
-	)
-	e.GET("/sds/:cuttype/:x1/:y1/:x2/:y2/:outxsize/:outysize/:location/*", api.GetRDSXYCut)
-	e.GET("/sds/lds/:x1/:x2/:outxsize/:outzsize/:location/*", api.GetLDS)
+	api.Routes(e)
 
 	// Setup SigPlot Data Service UI route
 	indexData, err := ui.LoadUI()
@@ -120,36 +109,21 @@ func SetupServer(api *api.API) *echo.Echo {
 	return e
 }
 
-// SetupCache will setup a cache directory and kick off cache
-// checking goroutines
+// SetupCache creates the cache's directories and starts keeping each of them
+// below cacheMaxBytes.
 func SetupCache(cacheLocation string, cachePollingInterval int, cacheMaxBytes int64) {
-	// Create directories for cache if they don't exist
-	err := os.MkdirAll(cacheLocation, 0755)
-	if err != nil {
-		log.Println("Error Creating Cache File Directory: ", cacheLocation, err)
-		return
+	for _, subDir := range []string{cache.OutputDir, cache.ObjectDir} {
+		path := filepath.Join(cacheLocation, subDir)
+		if err := os.MkdirAll(path, 0755); err != nil {
+			log.Println("Error creating cache directory:", err)
+			continue
+		}
+		go cache.CheckCache(path, cachePollingInterval, cacheMaxBytes)
 	}
-	outputPath := filepath.Join(cacheLocation, cache.OutputDir)
-	err = os.MkdirAll(outputPath, 0755)
-	if err != nil {
-		log.Println("Error Creating Cache File/outputFiles Directory ", cacheLocation, err)
-		return
-	}
-
-	objectPath := filepath.Join(cacheLocation, cache.ObjectDir)
-	err = os.MkdirAll(objectPath, 0755)
-	if err != nil {
-		log.Println("Error Creating Cache File/miniocache Directory ", cacheLocation, err)
-		return
-	}
-
-	// Launch a seperate routine to monitor the cache size
-	go cache.CheckCache(outputPath, cachePollingInterval, cacheMaxBytes)
-	go cache.CheckCache(objectPath, cachePollingInterval, cacheMaxBytes)
 }
 
 func ParseSDSConfigFile(cfgfile string) []config.Location {
-	body, err := ioutil.ReadFile(cfgfile)
+	body, err := os.ReadFile(cfgfile)
 	if err != nil {
 		panic(err)
 	}

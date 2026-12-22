@@ -27,24 +27,26 @@ type safeFileLocation struct {
 }
 
 func (a *API) GetBluefileHeader(c echo.Context) error {
-	filePath := c.Param("*")
-	locationName := c.Param("location")
+	locationName, filePath, err := fileParams(c)
+	if err != nil {
+		return badRequest(c, err)
+	}
+	if !sds.IsBlueFile(filePath) {
+		return badRequest(c, errors.New("can only return headers for bluefiles (.tmp or .prm)"))
+	}
 	source, err := sds.FindSource(c.Request().Context(), a.Cfg, a.Cache, locationName, filePath)
 	if err != nil {
-		return c.String(http.StatusBadRequest, err.Error())
-	}
-	if !strings.Contains(filePath, ".tmp") && !strings.Contains(filePath, ".prm") {
-		return c.String(http.StatusBadRequest, "can only return headers for bluefiles (.tmp or .prm)")
+		return badRequest(c, err)
 	}
 	file, err := source.Open()
 	if err != nil {
-		return c.String(http.StatusBadRequest, err.Error())
+		return badRequest(c, err)
 	}
 	defer func() { _ = file.Close() }()
 
 	var bluefileheader bluefile.BlueHeader
 	if err := binary.Read(file, binary.LittleEndian, &bluefileheader); err != nil {
-		return err
+		return badRequest(c, fmt.Errorf("failed to read the file header: %w", err))
 	}
 
 	blueShort := bluefile.BlueHeaderShortenedFields{
@@ -85,6 +87,14 @@ func (a *API) GetBluefileHeader(c echo.Context) error {
 	return c.JSON(http.StatusOK, blueShort)
 }
 
+func fileParams(c echo.Context) (locationName, filePath string, err error) {
+	if locationName, err = pathParam(c, "location"); err != nil {
+		return "", "", err
+	}
+	filePath, err = pathParam(c, "*")
+	return locationName, filePath, err
+}
+
 func (a *API) GetFileLocations(c echo.Context) error {
 	locations := make([]safeFileLocation, 0, len(a.Cfg.LocationDetails))
 	for _, location := range a.Cfg.LocationDetails {
@@ -98,11 +108,13 @@ func (a *API) GetFileLocations(c echo.Context) error {
 
 // GetFileOrDirectory returns a file's contents, or lists a directory.
 func (a *API) GetFileOrDirectory(c echo.Context) error {
-	filePath := c.Param("*")
-	locationName := c.Param("location")
+	locationName, filePath, err := fileParams(c)
+	if err != nil {
+		return badRequest(c, err)
+	}
 	location, ok := a.Cfg.FindLocation(locationName)
 	if !ok {
-		return c.String(http.StatusBadRequest, fmt.Sprintf("couldn't find location %s", locationName))
+		return badRequest(c, fmt.Errorf("couldn't find location %s", locationName))
 	}
 	switch location.LocationType {
 	case "localFile":
@@ -110,25 +122,25 @@ func (a *API) GetFileOrDirectory(c echo.Context) error {
 	case "minio":
 		return getMinio(c, location, filePath)
 	default:
-		return c.String(http.StatusBadRequest, fmt.Sprintf("listing files not supported for location type: %s", location.LocationType))
+		return badRequest(c, fmt.Errorf("listing files not supported for location type: %s", location.LocationType))
 	}
 }
 
 func getLocal(c echo.Context, location config.Location, filePath string) error {
 	fullPath, err := sds.ResolvePath(location.Path, filePath)
 	if err != nil {
-		return c.String(http.StatusBadRequest, err.Error())
+		return badRequest(c, err)
 	}
 	info, err := os.Stat(fullPath)
 	if err != nil {
 		c.Logger().Error(err)
-		return c.String(http.StatusBadRequest, fmt.Sprintf("error reading path %s", filePath))
+		return badRequest(c, fmt.Errorf("error reading path %s", filePath))
 	}
 	if info.Mode().IsRegular() {
 		file, err := os.Open(fullPath)
 		if err != nil {
 			c.Logger().Error(err)
-			return c.String(http.StatusBadRequest, fmt.Sprintf("error reading path %s", filePath))
+			return badRequest(c, fmt.Errorf("error reading path %s", filePath))
 		}
 		defer func() { _ = file.Close() }()
 		return serveFile(c, filePath, sds.FileVersion(info), info.ModTime(), file)
@@ -137,7 +149,7 @@ func getLocal(c echo.Context, location config.Location, filePath string) error {
 	entries, err := os.ReadDir(fullPath)
 	if err != nil {
 		c.Logger().Error(err)
-		return c.String(http.StatusBadRequest, fmt.Sprintf("error reading path %s", filePath))
+		return badRequest(c, fmt.Errorf("error reading path %s", filePath))
 	}
 	files := make([]sds.File, 0, len(entries))
 	for _, entry := range entries {

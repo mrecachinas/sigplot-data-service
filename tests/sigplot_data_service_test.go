@@ -40,13 +40,7 @@ func newTestAPI(t *testing.T) *api.API {
 func newTestServer(t *testing.T) (*echo.Echo, *api.API) {
 	a := newTestAPI(t)
 	e := echo.New()
-	e.GET("/sds/fs", a.GetFileLocations)
-	e.GET("/sds/fs/:location", a.GetFileOrDirectory)
-	e.GET("/sds/fs/:location/*", a.GetFileOrDirectory)
-	e.GET("/sds/hdr/:location/*", a.GetBluefileHeader)
-	e.GET("/sds/rdstile/:tileXsize/:tileYsize/:decXMode/:decYMode/:tileX/:tileY/:location/*", a.GetRDSTile)
-	e.GET("/sds/:cuttype/:x1/:y1/:x2/:y2/:outxsize/:outysize/:location/*", a.GetRDSXYCut)
-	e.GET("/sds/lds/:x1/:x2/:outxsize/:outzsize/:location/*", a.GetLDS)
+	a.Routes(e)
 	return e, a
 }
 
