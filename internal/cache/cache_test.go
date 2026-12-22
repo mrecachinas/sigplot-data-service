@@ -3,429 +3,160 @@ package cache
 import (
 	"bytes"
 	"fmt"
-	"io/ioutil"
+	"io"
 	"os"
 	"path/filepath"
-	"sync/atomic"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
-var testCacheDirSeq uint64
-
-func TestUrlToCacheFileName(t *testing.T) {
-	tests := []struct {
-		name string
-		url  string
-		want string
-	}{
-		{
-			name: "simple URL no query",
-			url:  "data/file.tmp",
-			want: "datafiletmp",
-		},
-		{
-			name: "URL with query params",
-			url:  "data/file.tmp?x=1&y=2",
-			want: "datafiletmp_x1y2",
-		},
-		{
-			name: "URL with dots and slashes",
-			url:  "path/to/some.file.dat",
-			want: "pathtosomefiledat",
-		},
-		{
-			name: "URL with multiple special chars",
-			url:  "a/b/c.d?key=val&foo=bar",
-			want: "abcd_keyvalfoobar",
-		},
-		{
-			name: "empty URL",
-			url:  "",
-			want: "",
-		},
-		{
-			name: "URL with no slashes or dots",
-			url:  "simplename",
-			want: "simplename",
-		},
-		{
-			name: "URL with only question mark",
-			url:  "file?",
-			want: "file_",
-		},
-		{
-			name: "URL with equals and ampersand",
-			url:  "f?a=1&b=2&c=3",
-			want: "f_a1b2c3",
-		},
+func TestFileNameIsUnique(t *testing.T) {
+	tile := "/sds/rdstile/100/100/1/1/%s/data/file.tmp"
+	items := [][]string{
+		// These lost their slashes and dots, and shared a name, before.
+		{fmt.Sprintf(tile, "1/10")},
+		{fmt.Sprintf(tile, "11/0")},
+		{"server", "bucket", "run/11.tmp"},
+		{"server", "bucket", "run1/1.tmp"},
+		{"ab", "c"},
+		{"a", "bc"},
+		{"a", "b", "c"},
+		{"/" + strings.Repeat("long/", 200)},
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := UrlToCacheFileName(tt.url)
-			if got != tt.want {
-				t.Errorf("UrlToCacheFileName(%q) = %q, want %q", tt.url, got, tt.want)
-			}
-		})
+	seen := make(map[string][]string)
+	for _, parts := range items {
+		name := FileName(parts...)
+		if other, ok := seen[name]; ok {
+			t.Errorf("%q and %q share a name", parts, other)
+		}
+		seen[name] = parts
+		if len(name) > 100 || strings.ContainsAny(name, `/\`) {
+			t.Errorf("FileName(%q) = %q, not a safe file name", parts, name)
+		}
 	}
 }
 
-func TestPutAndGetDataFromCache(t *testing.T) {
-	tmpDir := testCacheDir(t)
-
-	c := &Cache{Location: tmpDir}
-	subDir := "/"
-	fileName := "testfile"
-	data := []byte("hello cache data")
-
-	if err := c.PutItemInCache(fileName, subDir, data); err != nil {
-		t.Fatalf("PutItemInCache error: %v", err)
+func TestPutAndGet(t *testing.T) {
+	// Location has no trailing slash, which used to break reads.
+	dir := t.TempDir()
+	want := []byte("some data")
+	if err := (&Cache{Location: dir}).PutItemInCache("sds_a", OutputDir, want); err != nil {
+		t.Fatal(err)
 	}
 
-	got, err := c.GetDataFromCache(fileName, subDir)
-	if err != nil {
-		t.Fatalf("GetDataFromCache error: %v", err)
-	}
-	if string(got) != string(data) {
-		t.Errorf("GetDataFromCache = %q, want %q", string(got), string(data))
-	}
-}
-
-func TestPutAndGetUseJoinedPathWithoutTrailingSlash(t *testing.T) {
-	resetMemCache(t)
-
-	tmpDir := testCacheDir(t)
-
-	c := &Cache{Location: tmpDir}
-	subDir := "outputFiles/"
-	fileName := "sds_rds_joined_path"
-	data := []byte("joined path data")
-
-	if err := c.PutItemInCache(fileName, subDir, data); err != nil {
-		t.Fatalf("PutItemInCache error: %v", err)
+	// A new Cache has nothing in memory, so its first read is from disk.
+	c := &Cache{Location: dir}
+	for _, from := range []string{"disk", "memory"} {
+		got, err := c.GetDataFromCache("sds_a", OutputDir)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("from %s: got %q, %v; want %q", from, got, err, want)
+		}
+		_ = os.RemoveAll(filepath.Join(dir, OutputDir))
 	}
 
-	wantPath := filepath.Join(tmpDir, "outputFiles", fileName)
-	if _, err := os.Stat(wantPath); err != nil {
-		t.Fatalf("expected cache file at joined path: %v", err)
-	}
-	if _, err := os.Stat(tmpDir + subDir + fileName); !os.IsNotExist(err) {
-		t.Fatalf("cache file written to concatenated path, err=%v", err)
-	}
-
-	got, err := c.GetDataFromCache(fileName, subDir)
-	if err != nil {
-		t.Fatalf("GetDataFromCache error: %v", err)
-	}
-	if !bytes.Equal(got, data) {
-		t.Fatalf("GetDataFromCache = %q, want %q", got, data)
-	}
-
-	reader, err := c.GetItemFromCache(fileName, subDir)
-	if err != nil {
-		t.Fatalf("GetItemFromCache error: %v", err)
-	}
-	if closer, ok := reader.(interface{ Close() error }); ok {
-		defer closer.Close()
+	if _, err := c.GetDataFromCache("sds_missing", OutputDir); err == nil {
+		t.Error("no error for a missing item")
 	}
 }
 
-func TestGetDataFromCacheDoesNotCacheEmptyFile(t *testing.T) {
-	resetMemCache(t)
-
-	tmpDir := testCacheDir(t)
-
-	c := &Cache{Location: tmpDir}
-	fileName := "sds_empty"
-	fullPath := filepath.Join(tmpDir, fileName)
-	if err := os.WriteFile(fullPath, nil, 0644); err != nil {
-		t.Fatalf("WriteFile empty: %v", err)
+func TestPutFileInCacheLeavesNothingBehindOnFailure(t *testing.T) {
+	c := &Cache{Location: t.TempDir()}
+	if err := c.PutFileInCache("sds_a", ObjectDir, strings.NewReader("cut sho"), 10); err == nil {
+		t.Error("no error for a short file")
 	}
-
-	got, err := c.GetDataFromCache(fileName, "/")
-	if err != nil {
-		t.Fatalf("GetDataFromCache empty error: %v", err)
-	}
-	if len(got) != 0 {
-		t.Fatalf("GetDataFromCache empty len = %d, want 0", len(got))
-	}
-
-	want := []byte("now populated")
-	if err := os.WriteFile(fullPath, want, 0644); err != nil {
-		t.Fatalf("WriteFile populated: %v", err)
-	}
-	got, err = c.GetDataFromCache(fileName, "/")
-	if err != nil {
-		t.Fatalf("GetDataFromCache populated error: %v", err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Fatalf("GetDataFromCache after empty = %q, want %q", got, want)
+	entries, err := os.ReadDir(filepath.Join(c.Location, ObjectDir))
+	if err != nil || len(entries) != 0 {
+		t.Errorf("left behind %v, %v", entries, err)
 	}
 }
 
-func TestPutItemInCacheRefreshesMemoryCache(t *testing.T) {
-	resetMemCache(t)
-
-	tmpDir := testCacheDir(t)
-
-	c := &Cache{Location: tmpDir}
-	fileName := "sds_refresh"
-	if err := c.PutItemInCache(fileName, "/", []byte("old")); err != nil {
-		t.Fatalf("PutItemInCache old error: %v", err)
+func TestFilesAppearOnlyWhenComplete(t *testing.T) {
+	c := &Cache{Location: t.TempDir()}
+	want := bytes.Repeat([]byte("x"), 128*1024)
+	put := func() error {
+		return c.PutFileInCache("sds_a", ObjectDir, bytes.NewReader(want), int64(len(want)))
 	}
-	if _, err := c.GetDataFromCache(fileName, "/"); err != nil {
-		t.Fatalf("GetDataFromCache old error: %v", err)
+	if err := put(); err != nil {
+		t.Fatal(err)
 	}
-
-	want := []byte("new")
-	if err := c.PutItemInCache(fileName, "/", want); err != nil {
-		t.Fatalf("PutItemInCache new error: %v", err)
-	}
-	got, err := c.GetDataFromCache(fileName, "/")
-	if err != nil {
-		t.Fatalf("GetDataFromCache new error: %v", err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Fatalf("GetDataFromCache after put = %q, want %q", got, want)
-	}
-}
-
-func TestConcurrentPutDoesNotExposePartialData(t *testing.T) {
-	resetMemCache(t)
-
-	tmpDir := testCacheDir(t)
-	c := &Cache{Location: tmpDir}
-	fileName := "sds_atomic"
-	subDir := "atomic/"
-	oldData := bytes.Repeat([]byte("a"), 32*1024)
-	newData := bytes.Repeat([]byte("b"), 128*1024)
-	if err := c.PutItemInCache(fileName, subDir, oldData); err != nil {
-		t.Fatalf("PutItemInCache initial error: %v", err)
-	}
-
-	errCh := make(chan error, 1)
-	done := make(chan struct{})
+	done := make(chan error)
 	go func() {
 		defer close(done)
-		for i := 0; i < 100; i++ {
-			if err := c.PutItemInCache(fileName, subDir, newData); err != nil {
-				errCh <- err
+		for range 100 {
+			if err := put(); err != nil {
+				done <- err
 				return
 			}
 		}
 	}()
-
-	key := cachePath(tmpDir, subDir, fileName)
-	for i := 0; i < 100; i++ {
-		memCache.deletePath(key)
-		got, err := c.GetDataFromCache(fileName, subDir)
+	for range 100 {
+		file, err := c.GetFileFromCache("sds_a", ObjectDir)
 		if err != nil {
-			t.Fatalf("GetDataFromCache error: %v", err)
+			t.Fatal(err)
 		}
-		if !bytes.Equal(got, oldData) && !bytes.Equal(got, newData) {
-			t.Fatalf("observed partial cache data of length %d", len(got))
+		got, err := io.ReadAll(file)
+		_ = file.Close()
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("read %d bytes, %v; want %d", len(got), err, len(want))
 		}
 	}
-	<-done
-	select {
-	case err := <-errCh:
-		t.Fatalf("PutItemInCache concurrent error: %v", err)
-	default:
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestMemoryCacheKeyIncludesFullPath(t *testing.T) {
-	resetMemCache(t)
-
-	dir1 := testCacheDir(t)
-	dir2 := testCacheDir(t)
-
-	c1 := &Cache{Location: dir1}
-	c2 := &Cache{Location: dir2}
-	fileName := "sds_same_name"
-	if err := c1.PutItemInCache(fileName, "outputFiles/", []byte("one")); err != nil {
-		t.Fatalf("PutItemInCache c1 error: %v", err)
+func TestMemoryCacheDropsLeastRecentlyUsed(t *testing.T) {
+	var m memoryCache
+	key := func(name string) memoryKey { return memoryKey{OutputDir, name} }
+	m.set(key("a"), make([]byte, memoryLimit/2))
+	m.set(key("b"), make([]byte, memoryLimit/2))
+	m.get(key("a"))
+	m.set(key("too big"), make([]byte, memoryLimit+1))
+	m.set(key("c"), make([]byte, memoryLimit/2))
+	for name, want := range map[string]bool{"a": true, "b": false, "c": true, "too big": false} {
+		if _, got := m.get(key(name)); got != want {
+			t.Errorf("%s in memory: %v, want %v", name, got, want)
+		}
 	}
-	if err := c2.PutItemInCache(fileName, "outputFiles/", []byte("two")); err != nil {
-		t.Fatalf("PutItemInCache c2 error: %v", err)
+	if m.size != memoryLimit {
+		t.Errorf("size = %d, want %d", m.size, memoryLimit)
 	}
+}
 
-	got1, err := c1.GetDataFromCache(fileName, "outputFiles/")
+func TestCheckCacheOnceRemovesOldestFirst(t *testing.T) {
+	dir := t.TempDir()
+	for name, age := range map[string]time.Duration{
+		"sds_oldest":           4 * time.Hour,
+		"sds_a" + tempMarker:   3 * time.Hour, // left by a crash
+		"sds_older":            2 * time.Hour,
+		"sds_b" + tempMarker:   time.Minute, // still being written
+		"sds_newest":           0,
+		"something else in it": 5 * time.Hour,
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("0123456789"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		modified := time.Now().Add(-age)
+		if err := os.Chtimes(path, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := checkCacheOnce(dir, 20); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		t.Fatalf("GetDataFromCache c1 error: %v", err)
+		t.Fatal(err)
 	}
-	got2, err := c2.GetDataFromCache(fileName, "outputFiles/")
-	if err != nil {
-		t.Fatalf("GetDataFromCache c2 error: %v", err)
+	var got []string
+	for _, entry := range entries {
+		got = append(got, entry.Name())
 	}
-	if string(got1) != "one" || string(got2) != "two" {
-		t.Fatalf("cache collision: got %q and %q", got1, got2)
+	want := []string{"sds_b" + tempMarker, "sds_newest", "sds_older", "something else in it"}
+	if !slices.Equal(got, want) {
+		t.Errorf("kept %q, want %q", got, want)
 	}
-}
-
-func TestMemoryCacheEvictsLRUByByteSize(t *testing.T) {
-	resetMemCache(t)
-	memCache.setMaxBytes(5)
-
-	tmpDir := testCacheDir(t)
-
-	c := &Cache{Location: tmpDir}
-	if err := c.PutItemInCache("sds_a", "/", []byte("aaa")); err != nil {
-		t.Fatalf("PutItemInCache a error: %v", err)
-	}
-	if err := c.PutItemInCache("sds_b", "/", []byte("bbb")); err != nil {
-		t.Fatalf("PutItemInCache b error: %v", err)
-	}
-
-	if _, ok := memCache.getPath(cachePath(tmpDir, "/", "sds_a")); ok {
-		t.Fatal("least recently used entry was not evicted")
-	}
-	if got, ok := memCache.getPath(cachePath(tmpDir, "/", "sds_b")); !ok || string(got) != "bbb" {
-		t.Fatalf("new entry missing from memory cache: ok=%v got=%q", ok, got)
-	}
-
-	if err := c.PutItemInCache("sds_b", "/", []byte("bb")); err != nil {
-		t.Fatalf("PutItemInCache b replacement error: %v", err)
-	}
-	if err := c.PutItemInCache("sds_c", "/", []byte("cc")); err != nil {
-		t.Fatalf("PutItemInCache c error: %v", err)
-	}
-	if _, ok := memCache.getPath(cachePath(tmpDir, "/", "sds_b")); !ok {
-		t.Fatal("replacement size was double-counted")
-	}
-	if _, ok := memCache.getPath(cachePath(tmpDir, "/", "sds_c")); !ok {
-		t.Fatal("new entry missing after replacement")
-	}
-}
-
-func TestCheckCacheOnceRemovesMinioAndInvalidatesMemory(t *testing.T) {
-	resetMemCache(t)
-
-	tmpDir := testCacheDir(t)
-
-	c := &Cache{Location: tmpDir}
-	fileName := "sds_minio_object"
-	if err := c.PutItemInCache(fileName, "miniocache/", []byte("cached minio data")); err != nil {
-		t.Fatalf("PutItemInCache error: %v", err)
-	}
-	if _, err := c.GetDataFromCache(fileName, "miniocache/"); err != nil {
-		t.Fatalf("GetDataFromCache priming error: %v", err)
-	}
-
-	fullPath := filepath.Join(tmpDir, "miniocache", fileName)
-	oldTime := time.Now().Add(-time.Hour)
-	if err := os.Chtimes(fullPath, oldTime, oldTime); err != nil {
-		t.Fatalf("Chtimes error: %v", err)
-	}
-	if err := checkCacheOnce(filepath.Join(tmpDir, "miniocache"), 0); err != nil {
-		t.Fatalf("checkCacheOnce error: %v", err)
-	}
-
-	if _, err := os.Stat(fullPath); !os.IsNotExist(err) {
-		t.Fatalf("expected minio cache file removal, err=%v", err)
-	}
-	if _, err := c.GetDataFromCache(fileName, "miniocache/"); err == nil {
-		t.Fatal("expected cache miss after on-disk eviction invalidated memory")
-	}
-}
-
-func TestPutAndGetItemFromCache(t *testing.T) {
-	tmpDir := testCacheDir(t)
-
-	c := &Cache{Location: tmpDir}
-	subDir := "/"
-	fileName := "testitem"
-	data := []byte("seekable cache data")
-
-	if err := c.PutItemInCache(fileName, subDir, data); err != nil {
-		t.Fatalf("PutItemInCache error: %v", err)
-	}
-
-	reader, err := c.GetItemFromCache(fileName, subDir)
-	if err != nil {
-		t.Fatalf("GetItemFromCache error: %v", err)
-	}
-
-	content, err := ioutil.ReadAll(reader)
-	if err != nil {
-		t.Fatalf("ReadAll error: %v", err)
-	}
-	if string(content) != string(data) {
-		t.Errorf("GetItemFromCache content = %q, want %q", string(content), string(data))
-	}
-
-	if closer, ok := reader.(interface{ Close() error }); ok {
-		closer.Close()
-	}
-}
-
-func TestGetDataFromCacheMissingFile(t *testing.T) {
-	tmpDir := testCacheDir(t)
-
-	c := &Cache{Location: tmpDir}
-	_, err := c.GetDataFromCache("nonexistent", "/")
-	if err == nil {
-		t.Error("expected error for missing file, got nil")
-	}
-}
-
-func TestGetItemFromCacheMissingFile(t *testing.T) {
-	tmpDir := testCacheDir(t)
-
-	c := &Cache{Location: tmpDir}
-	_, err := c.GetItemFromCache("nonexistent", "/")
-	if err == nil {
-		t.Error("expected error for missing file, got nil")
-	}
-}
-
-func TestPutItemInCacheCreatesSubDir(t *testing.T) {
-	tmpDir := testCacheDir(t)
-
-	c := &Cache{Location: tmpDir}
-	subDir := "/newsubdir/"
-	fileName := "testfile"
-	data := []byte("data in subdir")
-
-	if err := c.PutItemInCache(fileName, subDir, data); err != nil {
-		t.Fatalf("PutItemInCache error: %v", err)
-	}
-
-	info, err := os.Stat(filepath.Join(tmpDir, "newsubdir"))
-	if err != nil {
-		t.Fatalf("subdirectory not created: %v", err)
-	}
-	if !info.IsDir() {
-		t.Error("expected directory, got file")
-	}
-}
-
-func resetMemCache(t *testing.T) {
-	t.Helper()
-	memCache.clear()
-	memCache.setMaxBytes(defaultMemCacheMaxSize)
-	t.Cleanup(func() {
-		memCache.clear()
-		memCache.setMaxBytes(defaultMemCacheMaxSize)
-	})
-}
-
-func testCacheDir(t testing.TB) string {
-	t.Helper()
-	base := filepath.Join(".", ".cache-test")
-	name := fmt.Sprintf("%d-%d", os.Getpid(), atomic.AddUint64(&testCacheDirSeq, 1))
-	dir := filepath.Join(base, name)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatalf("failed to create cache test dir: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = os.RemoveAll(dir)
-		_ = os.Remove(base)
-	})
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		t.Fatalf("failed to resolve cache test dir: %v", err)
-	}
-	return abs
 }

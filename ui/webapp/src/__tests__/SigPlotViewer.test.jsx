@@ -23,7 +23,7 @@ vi.mock('sigplot', () => ({
       unmimic: vi.fn(),
       disable_listeners: vi.fn(),
       overlay_href: vi.fn((href, callbacks) => {
-        const layer = `layer:${href}`;
+        const layer = `layer ${instance.loads.length}`;
         instance.loads.push({ href, ...callbacks, layer });
         return layer;
       }),
@@ -85,21 +85,18 @@ describe('SigPlotViewer', () => {
     delete HTMLElement.prototype.clientHeight;
   });
 
-  it('removes stale layers when an older async load finishes late', () => {
+  it('keeps only the newest load, even when a file is selected twice', () => {
     const { rerender } = render(<SigPlotViewer rawHref="/first.tmp" sdsHref={null} />);
     const rawPlot = instances[0];
 
     rerender(<SigPlotViewer rawHref="/second.tmp" sdsHref={null} />);
-    act(() => {
-      rawPlot.loads[0].onload();
-      rawPlot.loads[1].onload();
-    });
+    rerender(<SigPlotViewer rawHref="/first.tmp" sdsHref={null} />);
+    act(() => rawPlot.loads.forEach(({ onload }) => onload()));
 
-    expect(rawPlot.remove_layer).toHaveBeenCalledWith('layer:/first.tmp');
-    expect(rawPlot.remove_layer).not.toHaveBeenCalledWith('layer:/second.tmp');
+    expect(rawPlot.remove_layer.mock.calls).toEqual([['layer 0'], ['layer 1']]);
   });
 
-  it('scales raw rasters over every line and uses the SDS layer for the tiled panel', () => {
+  it('scales raw rasters over every line and asks SDS for tiles', () => {
     render(<SigPlotViewer rawHref="/raw.tmp" sdsHref="/sds.tmp" />);
 
     expect(instances[0].overlay_href).toHaveBeenCalledWith('/raw.tmp', callbacks, {
@@ -107,6 +104,7 @@ describe('SigPlotViewer', () => {
     });
     expect(instances[1].overlay_href).toHaveBeenCalledWith('/sds.tmp', callbacks, {
       layerType: 'SDS',
+      usetiles: true,
     });
   });
 
@@ -155,12 +153,7 @@ describe('SigPlotViewer', () => {
     triggerResize();
 
     expect(Plot).toHaveBeenCalledTimes(2);
-    expect(instances[0].overlay_href).toHaveBeenCalledWith('/a.tmp', callbacks, {
-      lpb: Infinity,
-    });
-    expect(instances[1].overlay_href).toHaveBeenCalledWith('/b.tmp', callbacks, {
-      layerType: 'SDS',
-    });
+    expect(instances.map((instance) => instance.loads[0].href)).toEqual(['/a.tmp', '/b.tmp']);
     instances.forEach((instance) => expect(instance.checkresize).not.toHaveBeenCalled());
   });
 

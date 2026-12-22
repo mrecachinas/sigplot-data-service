@@ -12,14 +12,19 @@ vi.mock('../api/sds', async (importOriginal) => ({
   getFileUrl: vi.fn((file, mode, location) => `/mock/${mode}/${location}/${file}`),
 }));
 
+const viewer = vi.hoisted(() => ({ error: null }));
+
 vi.mock('../components/SigPlotViewer', () => ({
-  default: ({ rawHref, sdsHref, fileName }) => (
-    <div>
-      <output data-testid="raw-href">{rawHref || ''}</output>
-      <output data-testid="sds-href">{sdsHref || ''}</output>
-      <output data-testid="file-name">{fileName || ''}</output>
-    </div>
-  ),
+  default: ({ rawHref, sdsHref, fileName }) => {
+    if (viewer.error) throw viewer.error;
+    return (
+      <div>
+        <output data-testid="raw-href">{rawHref || ''}</output>
+        <output data-testid="sds-href">{sdsHref || ''}</output>
+        <output data-testid="file-name">{fileName || ''}</output>
+      </div>
+    );
+  },
 }));
 
 // Node 25+ exposes its own (unconfigured) localStorage global that shadows
@@ -47,6 +52,7 @@ const locationSelect = () => screen.getByRole('combobox', { name: 'Location' });
 describe('App', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    viewer.error = null;
     Object.defineProperty(window, 'localStorage', {
       configurable: true,
       value: new MemoryStorage(),
@@ -106,6 +112,20 @@ describe('App', () => {
       expect(screen.queryByText('old-a.tmp')).toBeNull();
       expect(screen.getByText('b.tmp')).toBeTruthy();
     });
+  });
+
+  it('keeps the file browser when the plots fail to load', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    viewer.error = new Error('chunk not found');
+    getLocations.mockResolvedValue(['TestDir']);
+    getFiles.mockResolvedValue([{ filename: 'data.tmp', type: 'file' }]);
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'data.tmp' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load the plots');
+    expect(screen.getByRole('button', { name: 'data.tmp' })).toBeInTheDocument();
+    log.mockRestore();
   });
 
   it('shows a retryable locations error', async () => {

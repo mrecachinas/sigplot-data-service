@@ -32,6 +32,8 @@ WORKDIR /opt/sds
 RUN mkdir -p /opt/sds/sdscache /data && chown -R 65532:65532 /opt/sds /data
 
 COPY --from=gobuilder /out/sigplot_data_service .
+# busybox has no CA certificates, which minio_use_ssl needs
+COPY --from=gobuilder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --chown=65532:65532 sds_config.json ./sds_config.json
 
 USER 65532:65532

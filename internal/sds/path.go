@@ -5,28 +5,14 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
-	"sync"
-
-	"github.com/minio/minio-go/v7"
-	"github.com/minio/minio-go/v7/pkg/credentials"
-	"github.com/spectriclabs/sigplot-data-service/internal/config"
 )
-
-var minioClients sync.Map
 
 var ErrInvalidPath = errors.New("invalid path")
 
 func IsInvalidPath(err error) bool {
 	return errors.Is(err, ErrInvalidPath)
-}
-
-type minioClientKey struct {
-	name      string
-	endpoint  string
-	accessKey string
-	secretKey string
-	useSSL    bool
 }
 
 func ResolvePath(base, userPath string) (string, error) {
@@ -78,52 +64,18 @@ func ObjectListPrefix(base, userPath string) (string, error) {
 	return prefix + "/", nil
 }
 
+// IsBlueFile says whether a file is a BLUE file, going by its name.
+func IsBlueFile(filePath string) bool {
+	return strings.Contains(filePath, ".tmp") || strings.Contains(filePath, ".prm")
+}
+
 func ContentTypeForPath(filePath string) string {
-	if strings.Contains(filePath, ".tmp") || strings.Contains(filePath, ".prm") {
+	if IsBlueFile(filePath) {
 		return "application/bluefile"
 	}
 	return "application/binary"
 }
 
-func MinioClientForLocation(location config.Location) (*minio.Client, error) {
-	key := minioClientKey{
-		name:      location.LocationName,
-		endpoint:  location.Location,
-		accessKey: location.MinioAccessKey,
-		secretKey: location.MinioSecretKey,
-		useSSL:    location.MinioUseSSL,
-	}
-	if client, ok := minioClients.Load(key); ok {
-		return client.(*minio.Client), nil
-	}
-	client, err := minio.New(location.Location, &minio.Options{
-		Creds:  credentials.NewStaticV4(location.MinioAccessKey, location.MinioSecretKey, ""),
-		Secure: location.MinioUseSSL,
-	})
-	if err != nil {
-		return nil, err
-	}
-	actual, _ := minioClients.LoadOrStore(key, client)
-	return actual.(*minio.Client), nil
-}
-
 func hasParentSegment(p string) bool {
-	if p == ".." {
-		return true
-	}
-	for p != "" {
-		i := strings.IndexByte(p, '/')
-		var part string
-		if i < 0 {
-			part = p
-			p = ""
-		} else {
-			part = p[:i]
-			p = p[i+1:]
-		}
-		if part == ".." {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(strings.Split(p, "/"), "..")
 }

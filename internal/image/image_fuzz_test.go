@@ -16,8 +16,7 @@ func FuzzTransform(f *testing.F) {
 		return buf
 	}
 
-	transforms := []string{"mean", "max", "min", "maxabs", "first"}
-	for _, tr := range transforms {
+	for _, tr := range Transforms {
 		f.Add(encode(1.0, 2.0, 3.0), tr)
 	}
 	f.Add(encode(0.0), "max")

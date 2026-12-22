@@ -13,20 +13,11 @@ const PLOT_OPTIONS = {
 // out a single color. Scanning every line uses the whole file's z range,
 // which is what SDS does server-side for the tiled view.
 const RAW_LAYER_OPTIONS = { lpb: Infinity };
-const SDS_LAYER_OPTIONS = { layerType: 'SDS' };
+const SDS_LAYER_OPTIONS = { layerType: 'SDS', usetiles: true };
 
 // Both panels show the same file on the same axes, so zooming, unzooming or
 // panning one plot is mirrored on the other.
 const MIRROR = { zoom: true, unzoom: true, pan: true };
-
-function removeLayer(plot, layer) {
-  if (!plot || layer == null) return;
-  if (Array.isArray(layer)) {
-    layer.forEach((entry) => removeLayer(plot, entry));
-    return;
-  }
-  if (plot.remove_layer) plot.remove_layer(layer);
-}
 
 function hasSize(el) {
   return el.clientWidth > 0 && el.clientHeight > 0;
@@ -34,7 +25,6 @@ function hasSize(el) {
 
 function SigPlotPanel({ href, layerOptions, title, fileName, onPlot }) {
   const containerRef = useRef(null);
-  const latestHrefRef = useRef(null);
   const onPlotRef = useRef(onPlot);
   onPlotRef.current = onPlot;
   const [plot, setPlot] = useState(null);
@@ -66,7 +56,6 @@ function SigPlotPanel({ href, layerOptions, title, fileName, onPlot }) {
 
     return () => {
       if (observer) observer.disconnect();
-      latestHrefRef.current = null;
       if (instance) onPlotRef.current?.(null);
       if (instance) {
         if (instance.deoverlay) instance.deoverlay();
@@ -78,7 +67,6 @@ function SigPlotPanel({ href, layerOptions, title, fileName, onPlot }) {
 
   useEffect(() => {
     if (!plot) return undefined;
-    latestHrefRef.current = href;
     plot.deoverlay();
     // SigPlot builds the plot note (the file name drawn in the corner) only
     // while it is empty and never clears it on deoverlay, so a reused plot
@@ -89,18 +77,18 @@ function SigPlotPanel({ href, layerOptions, title, fileName, onPlot }) {
       return undefined;
     }
     setStatus('loading');
+    // deoverlay() can't cancel a load, so one that finishes after another file
+    // was selected has to remove its own layer.
+    let stale = false;
     const layer = plot.overlay_href(
       href,
       {
         onload: () => {
-          if (latestHrefRef.current !== href) {
-            removeLayer(plot, layer);
-            return;
-          }
-          setStatus('ready');
+          if (stale) plot.remove_layer(layer);
+          else setStatus('ready');
         },
         onerror: () => {
-          if (latestHrefRef.current !== href) return;
+          if (stale) return;
           setStatus('error');
           // SigPlot leaves its spinner running when an SDS request fails.
           if (plot.hide_spinner) plot.hide_spinner(true);
@@ -109,7 +97,7 @@ function SigPlotPanel({ href, layerOptions, title, fileName, onPlot }) {
       layerOptions && { ...layerOptions }
     );
     return () => {
-      if (latestHrefRef.current === href) latestHrefRef.current = null;
+      stale = true;
     };
   }, [plot, href, layerOptions]);
 

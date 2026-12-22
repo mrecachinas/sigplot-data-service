@@ -1,6 +1,7 @@
 package bluefile
 
 import (
+	"encoding/binary"
 	"math"
 	"testing"
 	"unsafe"
@@ -105,7 +106,7 @@ func TestConvertFileDataSBNegative(t *testing.T) {
 }
 
 func TestConvertFileDataSD(t *testing.T) {
-	var f float64 = 2.718281828
+	f := 2.718281828
 	b := make([]byte, 8)
 	*(*float64)(unsafe.Pointer(&b[0])) = f
 
@@ -185,5 +186,11 @@ func TestConvertFileDataIgnoresTrailingPartialAtom(t *testing.T) {
 	out := ConvertFileData([]byte{1, 0, 2}, "SI")
 	if len(out) != 1 || out[0] != 1 {
 		t.Fatalf("ConvertFileData trailing partial = %v, want [1]", out)
+	}
+}
+
+func TestBlueHeaderSize(t *testing.T) {
+	if got := binary.Size(BlueHeader{}); got != 512 {
+		t.Errorf("BlueHeader is %d bytes, want 512", got)
 	}
 }

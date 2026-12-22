@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, lazy, Suspense } from 'react';
+import ErrorBoundary from './components/ErrorBoundary';
 import FileBrowser from './components/FileBrowser';
 import { ColumnsIcon, RowsIcon, SidebarIcon, WaveformIcon } from './components/icons';
 import { getLocations, getFiles, getFileUrl } from './api/sds';
@@ -207,16 +208,31 @@ export default function App() {
         </aside>
         <main className={`plots plots-${layout === 'columns' ? 'columns' : 'stacked'}`}>
           {hrefs ? (
-            <Suspense
+            <ErrorBoundary
               fallback={
-                <div className="empty-state" role="status">
-                  <span className="sds-spinner" aria-hidden="true" />
-                  <p className="empty-state-text">Loading plots...</p>
+                <div className="empty-state" role="alert">
+                  <p className="empty-state-title">Failed to load the plots</p>
+                  <button
+                    type="button"
+                    className="text-btn"
+                    onClick={() => window.location.reload()}
+                  >
+                    Reload
+                  </button>
                 </div>
               }
             >
-              <SigPlotViewer rawHref={hrefs.raw} sdsHref={hrefs.sds} fileName={selectedFile} />
-            </Suspense>
+              <Suspense
+                fallback={
+                  <div className="empty-state" role="status">
+                    <span className="sds-spinner" aria-hidden="true" />
+                    <p className="empty-state-text">Loading plots...</p>
+                  </div>
+                }
+              >
+                <SigPlotViewer rawHref={hrefs.raw} sdsHref={hrefs.sds} fileName={selectedFile} />
+              </Suspense>
+            </ErrorBoundary>
           ) : (
             <EmptyState hasLocation={Boolean(selectedLocation)} />
           )}

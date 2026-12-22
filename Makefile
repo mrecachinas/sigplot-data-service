@@ -5,7 +5,7 @@ IMAGE=sds:0.7
 FUZZTIME ?= 10s
 
 .PHONY: all ui sds sds-ui docker \
-	fmt vet lint test test-race test-fuzz check clean
+	fmt vet lint test test-race test-ui test-fuzz check clean
 
 # --- Build targets ---
 
@@ -47,6 +47,11 @@ test:
 test-race:
 	@echo "==> Running tests with race detector..."
 	go test ./... -race -count=1
+
+test-ui:
+	@echo "==> Running UI tests..."
+	npm --prefix ./ui/webapp ci
+	npm --prefix ./ui/webapp test
 
 test-fuzz:
 	@echo "==> Running fuzz tests ($(FUZZTIME) each)..."
