@@ -7,10 +7,9 @@ import (
 )
 
 func BenchmarkTransform(b *testing.B) {
-	strategies := []string{"mean", "max", "min", "maxabs", "first"}
 	sizes := []int{100, 1000, 10000}
 
-	for _, strategy := range strategies {
+	for _, strategy := range Transforms {
 		for _, size := range sizes {
 			data := make([]float64, size)
 			for i := range data {
@@ -84,17 +83,19 @@ func BenchmarkApplyCXmode(b *testing.B) {
 	modes := []string{"Ma", "Re", "Im", "Ph"}
 	numComplex := 1000
 	// 2 float64 per complex element (real, imag)
-	data := make([]float64, numComplex*2)
+	source := make([]float64, numComplex*2)
 	for i := 0; i < numComplex; i++ {
-		data[i*2] = math.Cos(float64(i) * 0.01)
-		data[i*2+1] = math.Sin(float64(i) * 0.01)
+		source[i*2] = math.Cos(float64(i) * 0.01)
+		source[i*2+1] = math.Sin(float64(i) * 0.01)
 	}
 
 	for _, mode := range modes {
 		b.Run(mode, func(b *testing.B) {
+			data := make([]float64, len(source))
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
+				copy(data, source)
 				ApplyCXmode(data, mode, true)
 			}
 		})
@@ -141,13 +142,11 @@ func BenchmarkCreateOutput(b *testing.B) {
 }
 
 func BenchmarkMakeColorPalette(b *testing.B) {
-	controlColors := GetColorControlPoints("Ramp Colormap")
-
 	b.Run("256_colors", func(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
-			MakeColorPalette(controlColors, 256)
+			MakeColorPalette(colorMaps["Ramp Colormap"], 256)
 		}
 	})
 }

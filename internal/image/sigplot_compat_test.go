@@ -41,8 +41,7 @@ func TestMakeColorPaletteMatchesSigplot(t *testing.T) {
 				t.Fatalf("Failed to parse reference colors: %v", err)
 			}
 
-			controlColors := GetColorControlPoints(name)
-			palette := MakeColorPalette(controlColors, 500)
+			palette := MakeColorPalette(colorMaps[name], 500)
 
 			if len(palette) != len(refColors) {
 				t.Fatalf("Palette size mismatch: got %d, want %d", len(palette), len(refColors))
