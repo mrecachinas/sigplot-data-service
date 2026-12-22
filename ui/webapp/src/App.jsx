@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, lazy, Suspense } from 'react';
+import ErrorBoundary from './components/ErrorBoundary';
 import FileBrowser from './components/FileBrowser';
 import { getLocations, getFiles, getFileUrl } from './api/sds';
 
@@ -105,9 +106,20 @@ export default function App() {
           path={path}
           onGoBack={handleGoBack}
         />
-        <Suspense fallback={<div className="plot-container">Loading plots...</div>}>
-          <SigPlotViewer rawHref={rawHref} sdsHref={sdsHref} />
-        </Suspense>
+        <ErrorBoundary
+          fallback={
+            <p className="empty-message" role="alert">
+              Failed to load the plots.
+              <button type="button" onClick={() => window.location.reload()}>
+                Reload
+              </button>
+            </p>
+          }
+        >
+          <Suspense fallback={<div className="plot-container">Loading plots...</div>}>
+            <SigPlotViewer rawHref={rawHref} sdsHref={sdsHref} />
+          </Suspense>
+        </ErrorBoundary>
       </main>
     </div>
   );

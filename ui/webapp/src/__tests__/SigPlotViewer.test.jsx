@@ -11,7 +11,7 @@ vi.mock('sigplot', () => ({
       deoverlay: vi.fn(),
       remove_layer: vi.fn(),
       overlay_href: vi.fn((href, onload) => {
-        const layer = `layer:${href}`;
+        const layer = `layer ${instance.loads.length}`;
         instance.loads.push({ href, onload, layer });
         return layer;
       }),
@@ -27,16 +27,25 @@ describe('SigPlotViewer', () => {
     instances.length = 0;
   });
 
-  it('removes stale layers when an older async load finishes late', () => {
+  it('keeps only the newest load, even when a file is selected twice', () => {
     const { rerender } = render(<SigPlotViewer rawHref="/first.tmp" sdsHref={null} />);
     const rawPlot = instances[0];
 
     rerender(<SigPlotViewer rawHref="/second.tmp" sdsHref={null} />);
-    rawPlot.loads[0].onload();
-    rawPlot.loads[1].onload();
+    rerender(<SigPlotViewer rawHref="/first.tmp" sdsHref={null} />);
+    rawPlot.loads.forEach(({ onload }) => onload());
 
-    expect(rawPlot.remove_layer).toHaveBeenCalledWith('layer:/first.tmp');
-    expect(rawPlot.remove_layer).not.toHaveBeenCalledWith('layer:/second.tmp');
+    expect(rawPlot.remove_layer.mock.calls).toEqual([['layer 0'], ['layer 1']]);
+  });
+
+  it('asks SDS for tiles', () => {
+    render(<SigPlotViewer rawHref="/file.tmp" sdsHref="/file.hdr" />);
+
+    expect(instances[1].overlay_href).toHaveBeenCalledWith(
+      '/file.hdr',
+      expect.any(Function),
+      { layerType: 'SDS', usetiles: true }
+    );
   });
 
   it('deoverlays and empties plots on unmount', () => {

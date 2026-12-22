@@ -10,18 +10,24 @@ vi.mock('../api/sds', () => ({
   getFileUrl: vi.fn((file, mode, location) => `/mock/${mode}/${location}/${file}`),
 }));
 
+const viewer = vi.hoisted(() => ({ error: null }));
+
 vi.mock('../components/SigPlotViewer', () => ({
-  default: ({ rawHref, sdsHref }) => (
-    <div>
-      <output data-testid="raw-href">{rawHref || ''}</output>
-      <output data-testid="sds-href">{sdsHref || ''}</output>
-    </div>
-  ),
+  default: ({ rawHref, sdsHref }) => {
+    if (viewer.error) throw viewer.error;
+    return (
+      <div>
+        <output data-testid="raw-href">{rawHref || ''}</output>
+        <output data-testid="sds-href">{sdsHref || ''}</output>
+      </div>
+    );
+  },
 }));
 
 describe('App', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    viewer.error = null;
   });
 
   it('navigates from location to folder to file', async () => {
@@ -79,6 +85,18 @@ describe('App', () => {
       expect(screen.queryByText('old-a.tmp')).toBeNull();
       expect(screen.getByText('b.tmp')).toBeTruthy();
     });
+  });
+
+  it('keeps the file browser when the plots fail to load', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    viewer.error = new Error('chunk not found');
+    getLocations.mockResolvedValue(['TestDir']);
+
+    render(<App />);
+
+    expect(await screen.findByText('Failed to load the plots.')).toBeTruthy();
+    expect(await screen.findByText('TestDir')).toBeTruthy();
+    log.mockRestore();
   });
 
   it('shows a retryable locations error', async () => {

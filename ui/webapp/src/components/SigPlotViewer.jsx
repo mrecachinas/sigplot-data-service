@@ -1,18 +1,8 @@
 import React, { useRef, useEffect, useMemo } from 'react';
 import { Plot } from 'sigplot';
 
-function removeLayer(plot, layer) {
-  if (!plot || layer == null) return;
-  if (Array.isArray(layer)) {
-    layer.forEach((entry) => removeLayer(plot, entry));
-    return;
-  }
-  if (plot.remove_layer) plot.remove_layer(layer);
-}
-
 function SigPlotPanel({ href, layerOptions, options, plotRef, title }) {
   const containerRef = useRef(null);
-  const latestHrefRef = useRef(null);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -25,7 +15,6 @@ function SigPlotPanel({ href, layerOptions, options, plotRef, title }) {
     });
     plotRef.current = plot;
     return () => {
-      latestHrefRef.current = null;
       if (plot.deoverlay) plot.deoverlay();
       if (containerRef.current) containerRef.current.replaceChildren();
       plotRef.current = null;
@@ -35,19 +24,20 @@ function SigPlotPanel({ href, layerOptions, options, plotRef, title }) {
   useEffect(() => {
     const plot = plotRef.current;
     if (!plot) return;
-    latestHrefRef.current = href;
     plot.deoverlay();
-    if (href) {
-      const layer = plot.overlay_href(
-        href,
-        () => {
-          if (latestHrefRef.current !== href) removeLayer(plot, layer);
-        },
-        layerOptions && { ...layerOptions }
-      );
-    }
+    if (!href) return;
+    // deoverlay() can't cancel a load, so one that finishes after another file
+    // was selected has to remove its own layer.
+    let stale = false;
+    const layer = plot.overlay_href(
+      href,
+      () => {
+        if (stale) plot.remove_layer(layer);
+      },
+      layerOptions && { ...layerOptions }
+    );
     return () => {
-      if (latestHrefRef.current === href) latestHrefRef.current = null;
+      stale = true;
     };
   }, [href, layerOptions]);
 
@@ -62,7 +52,7 @@ function SigPlotPanel({ href, layerOptions, options, plotRef, title }) {
 export default function SigPlotViewer({ rawHref, sdsHref }) {
   const rawPlotRef = useRef(null);
   const sdsPlotRef = useRef(null);
-  const sdsLayerOptions = useMemo(() => ({ layerType: 'SDS' }), []);
+  const sdsLayerOptions = useMemo(() => ({ layerType: 'SDS', usetiles: true }), []);
 
   return (
     <>
