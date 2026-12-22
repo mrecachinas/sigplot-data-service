@@ -1,5 +1,6 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { Plot } from 'sigplot';
+import { getFileSize } from '../api/sds';
 import { AlertIcon } from './icons';
 
 const PLOT_OPTIONS = {
@@ -15,6 +16,17 @@ const PLOT_OPTIONS = {
 const RAW_LAYER_OPTIONS = { lpb: Infinity };
 const SDS_LAYER_OPTIONS = { layerType: 'SDS', usetiles: true };
 
+// The raw panel downloads the whole file, and drawing it freezes the page: for
+// about 0.2 s at this size, and 0.8 s at 64 MB. SDS is there to avoid that, so
+// bigger files are only loaded on request.
+const RAW_MAX_BYTES = 16e6;
+
+const megabytes = new Intl.NumberFormat('en', {
+  style: 'unit',
+  unit: 'megabyte',
+  maximumFractionDigits: 0,
+});
+
 // Both panels show the same file on the same axes, so zooming, unzooming or
 // panning one plot is mirrored on the other.
 const MIRROR = { zoom: true, unzoom: true, pan: true };
@@ -23,39 +35,60 @@ function hasSize(el) {
   return el.clientWidth > 0 && el.clientHeight > 0;
 }
 
-function SigPlotPanel({ href, layerOptions, title, fileName, onPlot }) {
+/**
+ * Holds back files over maxBytes until allow() is called. Returns the href that
+ * can be loaded now, if any, and the size of a file that is held back.
+ */
+function useSizeLimit(href, maxBytes) {
+  const [checked, setChecked] = useState({});
+  const [allowedHref, setAllowedHref] = useState(null);
+
+  useEffect(() => {
+    if (!href) return undefined;
+    const request = new AbortController();
+    getFileSize(href, { signal: request.signal })
+      .catch(() => 0) // loading it will show what's wrong
+      .then((size) => {
+        if (!request.signal.aborted) setChecked({ href, size });
+      });
+    return () => request.abort();
+  }, [href]);
+
+  const isChecked = checked.href === href;
+  const isHeld = isChecked && checked.size > maxBytes && allowedHref !== href;
+  return {
+    href: isChecked && !isHeld ? href : null,
+    heldSize: isHeld ? checked.size : 0,
+    allow: () => setAllowedHref(href),
+  };
+}
+
+function SigPlotPanel({ href, layerOptions, title, fileName, onPlot, children }) {
   const containerRef = useRef(null);
   const onPlotRef = useRef(onPlot);
   onPlotRef.current = onPlot;
   const [plot, setPlot] = useState(null);
   const [status, setStatus] = useState('idle');
 
-  // Create the plot once its container has a real size (SigPlot sizes its
-  // canvases from the container on construction), then keep it in sync with
-  // layout changes via checkresize().
+  // SigPlot sizes its canvases from the container when it's created, so wait
+  // until the container has a size. From then on SigPlot follows it by itself.
   useEffect(() => {
     const el = containerRef.current;
-    if (!el) return undefined;
-    const canObserve = typeof ResizeObserver !== 'undefined';
     let instance = null;
 
-    const sync = () => {
-      if (instance) {
-        if (hasSize(el)) instance.checkresize();
-        return;
-      }
-      if (canObserve && !hasSize(el)) return;
+    const create = () => {
+      if (!hasSize(el)) return;
+      observer.disconnect();
       instance = new Plot(el, PLOT_OPTIONS);
       setPlot(instance);
       onPlotRef.current?.(instance);
     };
-
-    sync();
-    const observer = canObserve ? new ResizeObserver(sync) : null;
-    if (observer) observer.observe(el);
+    const observer = new ResizeObserver(create);
+    create();
+    if (!instance) observer.observe(el);
 
     return () => {
-      if (observer) observer.disconnect();
+      observer.disconnect();
       if (instance) onPlotRef.current?.(null);
       if (instance) {
         if (instance.deoverlay) instance.deoverlay();
@@ -117,11 +150,12 @@ function SigPlotPanel({ href, layerOptions, title, fileName, onPlot }) {
       <div className="plot-card-body">
         <div ref={containerRef} className="plot-canvas" data-testid="plot-canvas" />
         {status === 'error' && (
-          <div className="plot-card-error" role="alert">
+          <div className="plot-card-overlay plot-card-error" role="alert">
             <AlertIcon size={20} />
             <span>Couldn’t load this file.</span>
           </div>
         )}
+        {children}
       </div>
     </section>
   );
@@ -130,6 +164,7 @@ function SigPlotPanel({ href, layerOptions, title, fileName, onPlot }) {
 export default function SigPlotViewer({ rawHref, sdsHref, fileName }) {
   const [rawPlot, setRawPlot] = useState(null);
   const [sdsPlot, setSdsPlot] = useState(null);
+  const raw = useSizeLimit(rawHref, RAW_MAX_BYTES);
 
   useEffect(() => {
     if (!rawPlot?.mimic || !sdsPlot?.mimic) return undefined;
@@ -145,12 +180,24 @@ export default function SigPlotViewer({ rawHref, sdsHref, fileName }) {
   return (
     <>
       <SigPlotPanel
-        href={rawHref}
+        href={raw.href}
         layerOptions={RAW_LAYER_OPTIONS}
         title="Raw file"
         fileName={fileName}
         onPlot={setRawPlot}
-      />
+      >
+        {raw.heldSize > 0 && (
+          <div className="plot-card-overlay" role="status">
+            <span>
+              This file is {megabytes.format(raw.heldSize / 1e6)}, so it isn’t loaded here
+              automatically.
+            </span>
+            <button type="button" className="text-btn" onClick={raw.allow}>
+              Load it anyway
+            </button>
+          </div>
+        )}
+      </SigPlotPanel>
       <SigPlotPanel
         href={sdsHref}
         layerOptions={SDS_LAYER_OPTIONS}

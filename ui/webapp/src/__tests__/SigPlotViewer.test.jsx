@@ -1,9 +1,12 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, act } from '@testing-library/react';
+import { render, screen, act, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { Plot } from 'sigplot';
+import { getFileSize } from '../api/sds';
 import SigPlotViewer from '../components/SigPlotViewer';
+
+vi.mock('../api/sds', () => ({ getFileSize: vi.fn() }));
 
 const instances = [];
 const callbacks = expect.objectContaining({
@@ -16,7 +19,6 @@ vi.mock('sigplot', () => ({
     const instance = {
       deoverlay: vi.fn(),
       remove_layer: vi.fn(),
-      checkresize: vi.fn(),
       change_settings: vi.fn(),
       mimic: vi.fn(),
       hide_spinner: vi.fn(),
@@ -66,6 +68,8 @@ describe('SigPlotViewer', () => {
     instances.length = 0;
     observers.length = 0;
     Plot.mockClear();
+    // Leaves the raw file waiting, except in tests that say how big it is.
+    getFileSize.mockReset().mockReturnValue(new Promise(() => {}));
     size = { width: 800, height: 400 };
     vi.stubGlobal('ResizeObserver', FakeResizeObserver);
     for (const [prop, key] of [['clientWidth', 'width'], ['clientHeight', 'height']]) {
@@ -86,26 +90,50 @@ describe('SigPlotViewer', () => {
   });
 
   it('keeps only the newest load, even when a file is selected twice', () => {
-    const { rerender } = render(<SigPlotViewer rawHref="/first.tmp" sdsHref={null} />);
-    const rawPlot = instances[0];
+    const { rerender } = render(<SigPlotViewer rawHref={null} sdsHref="/first.tmp" />);
+    const plot = instances[1];
 
-    rerender(<SigPlotViewer rawHref="/second.tmp" sdsHref={null} />);
-    rerender(<SigPlotViewer rawHref="/first.tmp" sdsHref={null} />);
-    act(() => rawPlot.loads.forEach(({ onload }) => onload()));
+    rerender(<SigPlotViewer rawHref={null} sdsHref="/second.tmp" />);
+    rerender(<SigPlotViewer rawHref={null} sdsHref="/first.tmp" />);
+    act(() => plot.loads.forEach(({ onload }) => onload()));
 
-    expect(rawPlot.remove_layer.mock.calls).toEqual([['layer 0'], ['layer 1']]);
+    expect(plot.remove_layer.mock.calls).toEqual([['layer 0'], ['layer 1']]);
   });
 
-  it('scales raw rasters over every line and asks SDS for tiles', () => {
+  it('scales raw rasters over every line and asks SDS for tiles', async () => {
+    getFileSize.mockResolvedValue(1000);
     render(<SigPlotViewer rawHref="/raw.tmp" sdsHref="/sds.tmp" />);
 
-    expect(instances[0].overlay_href).toHaveBeenCalledWith('/raw.tmp', callbacks, {
-      lpb: Infinity,
-    });
+    await waitFor(() =>
+      expect(instances[0].overlay_href).toHaveBeenCalledWith('/raw.tmp', callbacks, {
+        lpb: Infinity,
+      })
+    );
     expect(instances[1].overlay_href).toHaveBeenCalledWith('/sds.tmp', callbacks, {
       layerType: 'SDS',
       usetiles: true,
     });
+  });
+
+  it('only loads a big raw file on request', async () => {
+    getFileSize.mockResolvedValue(64e6);
+    render(<SigPlotViewer rawHref="/big.tmp" sdsHref="/big.hdr" />);
+
+    expect(await screen.findByRole('status')).toHaveTextContent('This file is 64 MB');
+    expect(instances[0].overlay_href).not.toHaveBeenCalled();
+    expect(instances[1].loads[0].href).toBe('/big.hdr');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load it anyway' }));
+
+    expect(instances[0].loads[0].href).toBe('/big.tmp');
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('loads the raw file if its size is unknown', async () => {
+    getFileSize.mockRejectedValue(new Error('405'));
+    render(<SigPlotViewer rawHref="/raw.tmp" sdsHref={null} />);
+
+    await waitFor(() => expect(instances[0].loads[0]?.href).toBe('/raw.tmp'));
   });
 
   it('deoverlays, detaches listeners, and stops observing on unmount', () => {
@@ -129,21 +157,8 @@ describe('SigPlotViewer', () => {
     );
   });
 
-  it('observes each plot container and calls checkresize on resize', () => {
-    render(<SigPlotViewer rawHref="/a" sdsHref="/b" />);
-    const containers = screen.getAllByTestId('plot-canvas');
-
-    expect(observers).toHaveLength(2);
-    observers.forEach((observer, i) => expect(observer.targets.has(containers[i])).toBe(true));
-    instances.forEach((instance) => expect(instance.checkresize).not.toHaveBeenCalled());
-
-    size = { width: 1200, height: 500 };
-    triggerResize();
-
-    instances.forEach((instance) => expect(instance.checkresize).toHaveBeenCalledTimes(1));
-  });
-
-  it('waits for a non-zero container size before creating plots', () => {
+  it('waits for a non-zero container size before creating plots', async () => {
+    getFileSize.mockResolvedValue(1000);
     size = { width: 0, height: 0 };
     render(<SigPlotViewer rawHref="/a.tmp" sdsHref="/b.tmp" />);
 
@@ -153,65 +168,57 @@ describe('SigPlotViewer', () => {
     triggerResize();
 
     expect(Plot).toHaveBeenCalledTimes(2);
-    expect(instances.map((instance) => instance.loads[0].href)).toEqual(['/a.tmp', '/b.tmp']);
-    instances.forEach((instance) => expect(instance.checkresize).not.toHaveBeenCalled());
-  });
-
-  it('skips checkresize while the container is collapsed to zero size', () => {
-    render(<SigPlotViewer rawHref="/a" sdsHref="/b" />);
-
-    size = { width: 0, height: 0 };
-    triggerResize();
-
-    instances.forEach((instance) => expect(instance.checkresize).not.toHaveBeenCalled());
+    await waitFor(() =>
+      expect(instances.map((instance) => instance.loads[0]?.href)).toEqual(['/a.tmp', '/b.tmp'])
+    );
   });
 
   it('shows a loading indicator until the layer loads', () => {
-    render(<SigPlotViewer rawHref="/a.tmp" sdsHref={null} />);
-    const raw = screen.getByRole('region', { name: 'Raw file' });
+    render(<SigPlotViewer rawHref={null} sdsHref="/a.tmp" />);
+    const panel = screen.getByRole('region', { name: 'SDS tiled' });
 
-    expect(raw).toHaveAttribute('aria-busy', 'true');
-    expect(raw).toHaveTextContent('Loading');
+    expect(panel).toHaveAttribute('aria-busy', 'true');
+    expect(panel).toHaveTextContent('Loading');
 
-    act(() => instances[0].loads[0].onload());
+    act(() => instances[1].loads[0].onload());
 
-    expect(raw).toHaveAttribute('aria-busy', 'false');
-    expect(raw).not.toHaveTextContent('Loading');
+    expect(panel).toHaveAttribute('aria-busy', 'false');
+    expect(panel).not.toHaveTextContent('Loading');
   });
 
   it('shows an error when the current layer fails to load', () => {
-    render(<SigPlotViewer rawHref="/a.tmp" sdsHref={null} />);
+    render(<SigPlotViewer rawHref={null} sdsHref="/a.tmp" />);
 
-    act(() => instances[0].loads[0].onerror('Failed to load data'));
+    act(() => instances[1].loads[0].onerror('Failed to load data'));
 
     expect(screen.getByRole('alert')).toHaveTextContent('Couldn’t load this file.');
-    expect(instances[0].hide_spinner).toHaveBeenCalledWith(true);
+    expect(instances[1].hide_spinner).toHaveBeenCalledWith(true);
   });
 
   it('ignores errors from a superseded load', () => {
-    const { rerender } = render(<SigPlotViewer rawHref="/old.tmp" sdsHref={null} />);
-    rerender(<SigPlotViewer rawHref="/new.tmp" sdsHref={null} />);
+    const { rerender } = render(<SigPlotViewer rawHref={null} sdsHref="/old.tmp" />);
+    rerender(<SigPlotViewer rawHref={null} sdsHref="/new.tmp" />);
 
-    act(() => instances[0].loads[0].onerror('stale'));
+    act(() => instances[1].loads[0].onerror('stale'));
 
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(instances[0].hide_spinner).not.toHaveBeenCalled();
-    expect(screen.getByRole('region', { name: 'Raw file' })).toHaveAttribute('aria-busy', 'true');
+    expect(instances[1].hide_spinner).not.toHaveBeenCalled();
+    expect(screen.getByRole('region', { name: 'SDS tiled' })).toHaveAttribute('aria-busy', 'true');
   });
 
   it('clears the plot note before loading the next file', () => {
-    const { rerender } = render(<SigPlotViewer rawHref="/first.tmp" sdsHref={null} />);
-    const raw = instances[0];
-    raw.change_settings.mockClear();
+    const { rerender } = render(<SigPlotViewer rawHref={null} sdsHref="/first.tmp" />);
+    const plot = instances[1];
+    plot.change_settings.mockClear();
 
-    rerender(<SigPlotViewer rawHref="/second.tmp" sdsHref={null} />);
+    rerender(<SigPlotViewer rawHref={null} sdsHref="/second.tmp" />);
 
-    expect(raw.change_settings).toHaveBeenCalledWith({ note: '' });
-    expect(raw.deoverlay.mock.invocationCallOrder.at(-1)).toBeLessThan(
-      raw.change_settings.mock.invocationCallOrder.at(-1)
+    expect(plot.change_settings).toHaveBeenCalledWith({ note: '' });
+    expect(plot.deoverlay.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      plot.change_settings.mock.invocationCallOrder.at(-1)
     );
-    expect(raw.change_settings.mock.invocationCallOrder.at(-1)).toBeLessThan(
-      raw.overlay_href.mock.invocationCallOrder.at(-1)
+    expect(plot.change_settings.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      plot.overlay_href.mock.invocationCallOrder.at(-1)
     );
   });
 

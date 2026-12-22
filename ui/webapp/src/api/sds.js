@@ -37,6 +37,13 @@ export async function getFiles(location, path = '', { signal } = {}) {
   return (await res.json()) ?? [];
 }
 
+/** Returns a file's size in bytes, or 0 if the server doesn't say. */
+export async function getFileSize(url, { signal } = {}) {
+  const res = await fetch(url, { method: 'HEAD', signal });
+  if (!res.ok) throw new Error(`Failed to check the file size: ${res.status}`);
+  return Number(res.headers.get('Content-Length'));
+}
+
 export function getFileUrl(file, mode, location) {
   return `${SDS_BASE}/${mode}/${encodeURIComponent(location)}/${encodePath(file)}`;
 }
