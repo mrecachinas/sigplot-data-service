@@ -148,11 +148,7 @@ func (a *API) GetLDS(c echo.Context) error {
 
 	}
 	elapsed := time.Since(start)
-	c.Logger().Infof(
-		"Length of output data %d processed in %lf",
-		len(data),
-		elapsed,
-	)
+	c.Logger().Infof("Length of output data %d processed in %s", len(data), elapsed)
 
 	var fileMDataCache sds.FileMetaData
 	marshalError := json.Unmarshal(fileMetaDataJSON, &fileMDataCache)
