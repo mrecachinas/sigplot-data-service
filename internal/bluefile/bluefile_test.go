@@ -106,7 +106,7 @@ func TestConvertFileDataSBNegative(t *testing.T) {
 }
 
 func TestConvertFileDataSD(t *testing.T) {
-	var f float64 = 2.718281828
+	f := 2.718281828
 	b := make([]byte, 8)
 	*(*float64)(unsafe.Pointer(&b[0])) = f
 

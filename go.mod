@@ -7,9 +7,7 @@ require (
 	github.com/labstack/echo/v4 v4.16.6
 	github.com/minio/minio-go/v7 v7.3.0
 	github.com/spf13/pflag v1.0.10
-	github.com/stretchr/testify v1.12.1
 	golang.org/x/sync v0.25.0
-	gonum.org/v1/gonum v0.17.0
 )
 
 require (
@@ -33,6 +31,7 @@ require (
 	github.com/prometheus/common v0.67.5 // indirect
 	github.com/prometheus/procfs v0.19.2 // indirect
 	github.com/rs/xid v1.6.0 // indirect
+	github.com/stretchr/testify v1.12.1 // indirect
 	github.com/tinylib/msgp v1.6.4 // indirect
 	github.com/valyala/bytebufferpool v1.0.0 // indirect
 	github.com/valyala/fasttemplate v1.2.2 // indirect

@@ -98,10 +98,6 @@ github.com/rs/xid
 github.com/spf13/pflag
 # github.com/stretchr/testify v1.12.1
 ## explicit; go 1.17
-github.com/stretchr/testify/assert
-github.com/stretchr/testify/assert/yaml
-github.com/stretchr/testify/internal/difflib
-github.com/stretchr/testify/internal/spew
 # github.com/tinylib/msgp v1.6.4
 ## explicit; go 1.24
 github.com/tinylib/msgp/msgp
@@ -154,11 +150,6 @@ golang.org/x/text/unicode/norm
 # golang.org/x/time v0.15.0
 ## explicit; go 1.25.0
 golang.org/x/time/rate
-# gonum.org/v1/gonum v0.17.0
-## explicit; go 1.24.0
-gonum.org/v1/gonum/floats
-gonum.org/v1/gonum/floats/scalar
-gonum.org/v1/gonum/internal/asm/f64
 # google.golang.org/protobuf v1.36.11
 ## explicit; go 1.23
 google.golang.org/protobuf/encoding/protodelim

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -86,7 +87,7 @@ func SetupServer(api *api.API) *echo.Echo {
 
 	// Setup Middleware
 	e.Use(middleware.CORS())
-	e.Use(middleware.Logger())
+	e.Use(logRequests())
 	e.Use(middleware.Recover())
 
 	api.Routes(e)
@@ -107,6 +108,43 @@ func SetupServer(api *api.API) *echo.Echo {
 	p.Use(e)
 
 	return e
+}
+
+// logRequests logs every request as a line of JSON.
+func logRequests() echo.MiddlewareFunc {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	return middleware.RequestLoggerWithConfig(middleware.RequestLoggerConfig{
+		HandleError:     true, // before logging, so that the status is right
+		LogRemoteIP:     true,
+		LogHost:         true,
+		LogMethod:       true,
+		LogURI:          true,
+		LogUserAgent:    true,
+		LogStatus:       true,
+		LogError:        true,
+		LogLatency:      true,
+		LogResponseSize: true,
+		LogValuesFunc: func(c echo.Context, v middleware.RequestLoggerValues) error {
+			message := ""
+			if v.Error != nil {
+				message = v.Error.Error()
+			}
+			logger.Info("request",
+				"remote_ip", v.RemoteIP,
+				"host", v.Host,
+				"method", v.Method,
+				"uri", v.URI,
+				"user_agent", v.UserAgent,
+				"status", v.Status,
+				"error", message,
+				"latency", v.Latency,
+				"latency_human", v.Latency.String(),
+				"bytes_in", max(c.Request().ContentLength, 0),
+				"bytes_out", v.ResponseSize,
+			)
+			return nil
+		},
+	})
 }
 
 // SetupCache creates the cache's directories and starts keeping each of them

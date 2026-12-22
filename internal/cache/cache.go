@@ -41,7 +41,7 @@ func FileName(parts ...string) string {
 	hash := sha256.New()
 	for _, part := range parts {
 		// The length keeps ("ab", "c") apart from ("a", "bc").
-		fmt.Fprintf(hash, "%d:%s", len(part), part)
+		_, _ = fmt.Fprintf(hash, "%d:%s", len(part), part)
 	}
 	return "sds_" + hex.EncodeToString(hash.Sum(nil))
 }
