@@ -3,6 +3,7 @@ package image
 import (
 	"bytes"
 	"math"
+	"slices"
 	"testing"
 )
 
@@ -19,8 +20,9 @@ func TestTransform(t *testing.T) {
 		{"max negative", []float64{-10, -5, -1}, "max", -1.0},
 		{"min", []float64{1, 5, 3, 2, 4}, "min", 1.0},
 		{"min negative", []float64{-10, -5, -1}, "min", -10.0},
-		{"maxabs positive", []float64{1, -5, 3}, "maxabs", 5.0},
-		{"maxabs all negative", []float64{-1, -2, -3}, "maxabs", 3.0},
+		{"absmax", []float64{1, -5, 3}, "absmax", 5.0},
+		{"absmax all negative", []float64{-1, -2, -3}, "absmax", 3.0},
+		{"maxabs is absmax", []float64{1, -5, 3}, "maxabs", 5.0},
 		{"first", []float64{7, 8, 9}, "first", 7.0},
 		{"first single", []float64{99}, "first", 99.0},
 		{"unknown defaults to first", []float64{10, 20}, "bogus", 10.0},
@@ -38,8 +40,7 @@ func TestTransform(t *testing.T) {
 
 func TestTransformNaN(t *testing.T) {
 	data := []float64{math.NaN()}
-	transforms := []string{"mean", "max", "min", "maxabs", "first"}
-	for _, tr := range transforms {
+	for _, tr := range Transforms {
 		t.Run(tr, func(t *testing.T) {
 			got := Transform(data, tr)
 			if got != 0 {
@@ -58,10 +59,12 @@ func TestTransformSkipsNaNForExtrema(t *testing.T) {
 	}{
 		{"max leading NaN", []float64{math.NaN(), -2, 5, 1}, "max", 5},
 		{"min leading NaN", []float64{math.NaN(), -2, 5, 1}, "min", -2},
-		{"maxabs leading NaN", []float64{math.NaN(), -2, 5, 1}, "maxabs", 5},
+		{"absmax leading NaN", []float64{math.NaN(), -2, 5, 1}, "absmax", 5},
 		{"max all NaN", []float64{math.NaN(), math.NaN()}, "max", 0},
 		{"min all NaN", []float64{math.NaN(), math.NaN()}, "min", 0},
-		{"maxabs all NaN", []float64{math.NaN(), math.NaN()}, "maxabs", 0},
+		{"absmax all NaN", []float64{math.NaN(), math.NaN()}, "absmax", 0},
+		{"max of -Inf", []float64{math.NaN(), math.Inf(-1)}, "max", math.Inf(-1)},
+		{"min of +Inf", []float64{math.NaN(), math.Inf(1)}, "min", math.Inf(1)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -72,83 +75,57 @@ func TestTransformSkipsNaNForExtrema(t *testing.T) {
 	}
 }
 
-func TestApplyCXmodeComplex(t *testing.T) {
-	datain := []float64{3, 4}
-
-	t.Run("Ma", func(t *testing.T) {
-		out := ApplyCXmode(datain, "Ma", true)
-		if len(out) != 1 {
-			t.Fatalf("len = %d, want 1", len(out))
+func TestApplyCXmode(t *testing.T) {
+	phase := math.Atan2(4, 3)
+	tests := []struct {
+		mode    string
+		complex bool
+		in      []float64
+		want    []float64
+	}{
+		{"Ma", true, []float64{3, 4, 0, 5}, []float64{5, 5}},
+		{"IR", true, []float64{3, 4, 0, 5}, []float64{5, 5}},
+		{"Ph", true, []float64{3, 4}, []float64{phase}},
+		{"Re", true, []float64{3, 4, 0, 5}, []float64{3, 0}},
+		{"Im", true, []float64{3, 4, 0, 5}, []float64{4, 5}},
+		{"Lo", true, []float64{0, 10, 0, 0}, []float64{20, -200}},
+		{"L2", true, []float64{0, 10, 0, 0}, []float64{40, -400}},
+		{"bogus", true, []float64{3, 4}, []float64{3}},
+		{"Ma", false, []float64{-3, 5, 0}, []float64{3, 5, 0}},
+		{"IR", false, []float64{-3, 5, 0}, []float64{-3, 5, 0}},
+		{"Ph", false, []float64{-3, 5}, []float64{math.Pi, 0}},
+		{"Re", false, []float64{-3, 5, 0}, []float64{-3, 5, 0}},
+		{"Im", false, []float64{-3, 5, 0}, []float64{0, 0, 0}},
+		{"Lo", false, []float64{100, -1}, []float64{20, -200}},
+		{"L2", false, []float64{100, -1}, []float64{40, -400}},
+		{"bogus", false, []float64{-3, 5}, []float64{-3, 5}},
+	}
+	for _, tt := range tests {
+		got := ApplyCXmode(slices.Clone(tt.in), tt.mode, tt.complex)
+		if !slices.EqualFunc(got, tt.want, func(a, b float64) bool { return math.Abs(a-b) < 1e-10 }) {
+			t.Errorf("ApplyCXmode(%v, %q, %v) = %v, want %v", tt.in, tt.mode, tt.complex, got, tt.want)
 		}
-		if math.Abs(out[0]-5.0) > 1e-10 {
-			t.Errorf("Ma = %v, want 5.0", out[0])
-		}
-	})
-
-	t.Run("Ph", func(t *testing.T) {
-		out := ApplyCXmode(datain, "Ph", true)
-		want := math.Atan2(4, 3)
-		if math.Abs(out[0]-want) > 1e-10 {
-			t.Errorf("Ph = %v, want %v", out[0], want)
-		}
-	})
-
-	t.Run("Re", func(t *testing.T) {
-		out := ApplyCXmode(datain, "Re", true)
-		if out[0] != 3.0 {
-			t.Errorf("Re = %v, want 3.0", out[0])
-		}
-	})
-
-	t.Run("Im", func(t *testing.T) {
-		out := ApplyCXmode(datain, "Im", true)
-		if out[0] != 4.0 {
-			t.Errorf("Im = %v, want 4.0", out[0])
-		}
-	})
+	}
 }
 
-func TestApplyCXmodeReal(t *testing.T) {
-	datain := []float64{-3, 5, 0}
-
-	t.Run("Ma real", func(t *testing.T) {
-		out := ApplyCXmode(datain, "Ma", false)
-		if len(out) != 3 {
-			t.Fatalf("len = %d, want 3", len(out))
+func TestDownSampleLineInX(t *testing.T) {
+	tests := []struct {
+		name      string
+		in        []float64
+		transform string
+		want      []float64
+	}{
+		{"compress", []float64{1, 2, 3, 4, 5, 6}, "mean", []float64{1.5, 3.5, 5.5}},
+		{"expand", []float64{1, 2, 3}, "first", []float64{1, 1, 2, 2, 3, 3}},
+	}
+	for _, tt := range tests {
+		// Write to the second line to check that the first is left alone.
+		out := make([]float64, 2*len(tt.want))
+		DownSampleLineInX(tt.in, len(tt.want), tt.transform, out, 1)
+		if want := append(make([]float64, len(tt.want)), tt.want...); !slices.Equal(out, want) {
+			t.Errorf("%s: got %v, want %v", tt.name, out, want)
 		}
-		if out[0] != 3.0 {
-			t.Errorf("Ma(-3) = %v, want 3.0", out[0])
-		}
-		if out[1] != 5.0 {
-			t.Errorf("Ma(5) = %v, want 5.0", out[1])
-		}
-	})
-
-	t.Run("Ph real", func(t *testing.T) {
-		out := ApplyCXmode(datain, "Ph", false)
-		if math.Abs(out[0]-math.Pi) > 1e-10 {
-			t.Errorf("Ph(-3) = %v, want %v", out[0], math.Pi)
-		}
-		if out[1] != 0.0 {
-			t.Errorf("Ph(5) = %v, want 0", out[1])
-		}
-	})
-
-	t.Run("Re real", func(t *testing.T) {
-		out := ApplyCXmode(datain, "Re", false)
-		if out[0] != -3.0 || out[1] != 5.0 {
-			t.Errorf("Re = %v, want original", out)
-		}
-	})
-
-	t.Run("Im real", func(t *testing.T) {
-		out := ApplyCXmode(datain, "Im", false)
-		for i, v := range out {
-			if v != 0 {
-				t.Errorf("Im[%d] = %v, want 0", i, v)
-			}
-		}
-	})
+	}
 }
 
 func TestDownSampleLineInY(t *testing.T) {
@@ -193,14 +170,14 @@ func TestCreateOutputRGBA(t *testing.T) {
 }
 
 func TestCreateOutputRGBAEqualZminZmax(t *testing.T) {
-	palette := GetCachedPalette("Greyscale", 500)
+	colors := palette("Greyscale")
 	out := CreateOutput([]float64{4, 5, 6}, "RGBA", 5, 5, "Greyscale")
-	wantIndexes := []int{0, 0, len(palette) - 1}
-	assertRGBAIndexes(t, out, palette, wantIndexes)
+	wantIndexes := []int{0, 0, len(colors) - 1}
+	assertRGBAIndexes(t, out, colors, wantIndexes)
 }
 
 func TestCreateOutputRGBASpecialValues(t *testing.T) {
-	palette := GetCachedPalette("Greyscale", 500)
+	colors := palette("Greyscale")
 	out := CreateOutput([]float64{
 		math.Inf(1),
 		math.Inf(-1),
@@ -208,15 +185,15 @@ func TestCreateOutputRGBASpecialValues(t *testing.T) {
 		1e30,
 		-1e30,
 	}, "RGBA", 0, 1, "Greyscale")
-	wantIndexes := []int{len(palette) - 1, 0, 0, len(palette) - 1, 0}
-	assertRGBAIndexes(t, out, palette, wantIndexes)
+	wantIndexes := []int{len(colors) - 1, 0, 0, len(colors) - 1, 0}
+	assertRGBAIndexes(t, out, colors, wantIndexes)
 }
 
 func TestCreateOutputRGBAReversedRangeMatchesSigplot(t *testing.T) {
-	palette := GetCachedPalette("Greyscale", 500)
+	colors := palette("Greyscale")
 	out := CreateOutput([]float64{10, 15, 0}, "RGBA", 10, 0, "Greyscale")
 	wantIndexes := []int{0, 250, 0}
-	assertRGBAIndexes(t, out, palette, wantIndexes)
+	assertRGBAIndexes(t, out, colors, wantIndexes)
 }
 
 func TestCreateOutputPackedBits(t *testing.T) {
@@ -243,17 +220,14 @@ func TestCreateOutputInvalidFormat(t *testing.T) {
 	}
 }
 
-func assertRGBAIndexes(t *testing.T, out []byte, palette []Pixel, wantIndexes []int) {
+func assertRGBAIndexes(t *testing.T, out []byte, colors [][4]byte, wantIndexes []int) {
 	t.Helper()
 	if len(out) != len(wantIndexes)*4 {
 		t.Fatalf("len = %d, want %d", len(out), len(wantIndexes)*4)
 	}
 	for i, idx := range wantIndexes {
-		offset := i * 4
-		want := []byte{byte(palette[idx].Red), byte(palette[idx].Green), byte(palette[idx].Blue), 255}
-		got := out[offset : offset+4]
-		if !bytes.Equal(got, want) {
-			t.Fatalf("pixel %d = %v, want %v (palette index %d)", i, got, want, idx)
+		if got := [4]byte(out[i*4:]); got != colors[idx] {
+			t.Fatalf("pixel %d = %v, want %v (palette index %d)", i, got, colors[idx], idx)
 		}
 	}
 }

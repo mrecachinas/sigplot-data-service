@@ -1,6 +1,7 @@
 package bluefile
 
 import (
+	"slices"
 	"unsafe"
 )
 
@@ -69,7 +70,7 @@ type BlueHeader struct {
 	Ystart    float64    // Abscissa (row) start
 	Ydelta    float64    // Increment between frames
 	Yunits    int32      // Abscissa (row) unit code
-	Adjunct   [216]byte  // Type-specific adjunct union (See bel
+	Adjunct   [212]byte  // Rest of the type-specific adjunct, which starts at Xstart
 }
 
 type BlueHeaderShortenedFields struct {
@@ -111,88 +112,61 @@ var BytesPerAtomMap = map[string]float64{
 	"D": 8,
 }
 
+// GetFileTypeInfo returns the bytes per atom of a format such as "SF", and
+// whether it is complex. Formats SDS can't read return 0.
 func GetFileTypeInfo(fileFormat string) (float64, bool) {
 	if len(fileFormat) < 2 {
 		return 0, false
 	}
-	var bytesPerAtom float64 = 1
-	complexFlag := string(fileFormat[0]) == "C"
-	switch string(fileFormat[1]) {
-	case "B":
-		bytesPerAtom = 1
-	case "I":
-		bytesPerAtom = 2
-	case "L":
-		bytesPerAtom = 4
-	case "F":
-		bytesPerAtom = 4
-	case "D":
-		bytesPerAtom = 8
-	case "P":
-		bytesPerAtom = 0.125
-	default:
-		return 0, false
-	}
-	return bytesPerAtom, complexFlag
+	bytesPerAtom, ok := BytesPerAtomMap[fileFormat[1:2]]
+	return bytesPerAtom, ok && fileFormat[0] == 'C'
 }
 
+// ConvertFileData converts raw file data to float64s. A trailing partial atom
+// is ignored.
 func ConvertFileData(bytesin []byte, fileFormat string) []float64 {
-	if len(fileFormat) < 2 {
-		return nil
+	return AppendFileData(nil, bytesin, fileFormat)
+}
+
+// AppendFileData is ConvertFileData for callers that reuse their buffer.
+func AppendFileData(dst []float64, src []byte, fileFormat string) []float64 {
+	bytesPerAtom, _ := GetFileTypeInfo(fileFormat)
+	if bytesPerAtom == 0 {
+		return dst
 	}
-	format := fileFormat[1]
-	bytesPerAtom := int(BytesPerAtomMap[string(format)])
-	if format != 'P' && bytesPerAtom == 0 {
-		return nil
-	}
-	var outData []float64
-	switch format {
+	n := int(float64(len(src)) / bytesPerAtom)
+	dst = slices.Grow(dst, n)[:len(dst)+n]
+	out := dst[len(dst)-n:]
+	switch fileFormat[1] {
 	case 'B':
-		atomsInFile := len(bytesin) / bytesPerAtom
-		outData = make([]float64, atomsInFile)
-		for i := 0; i < atomsInFile; i++ {
-			num := int8(bytesin[i*bytesPerAtom])
-			outData[i] = float64(num)
-		}
+		widen[int8](out, src)
 	case 'I':
-		atomsInFile := len(bytesin) / bytesPerAtom
-		outData = make([]float64, atomsInFile)
-		for i := 0; i < atomsInFile; i++ {
-			num := *(*int16)(unsafe.Pointer(&bytesin[i*bytesPerAtom]))
-			outData[i] = float64(num)
-		}
+		widen[int16](out, src)
 	case 'L':
-		atomsInFile := len(bytesin) / bytesPerAtom
-		outData = make([]float64, atomsInFile)
-		for i := 0; i < atomsInFile; i++ {
-			num := *(*int32)(unsafe.Pointer(&bytesin[i*bytesPerAtom]))
-			outData[i] = float64(num)
-		}
+		widen[int32](out, src)
 	case 'F':
-		atomsInFile := len(bytesin) / bytesPerAtom
-		outData = make([]float64, atomsInFile)
-		for i := 0; i < atomsInFile; i++ {
-			num := *(*float32)(unsafe.Pointer(&bytesin[i*bytesPerAtom]))
-			outData[i] = float64(num)
-		}
+		widen[float32](out, src)
 	case 'D':
-		atomsInFile := len(bytesin) / bytesPerAtom
-		outData = make([]float64, atomsInFile)
-		for i := 0; i < atomsInFile; i++ {
-			num := *(*float64)(unsafe.Pointer(&bytesin[i*bytesPerAtom]))
-			outData[i] = num
-		}
+		widen[float64](out, src)
 	case 'P':
-		// Case for Packed Data. Read in as uint8, then create 8 floats from that.
-		bytesInFile := len(bytesin)
-		outData = make([]float64, bytesInFile*8)
-		for i := 0; i < bytesInFile; i++ {
-			num := bytesin[i]
-			for j := 0; j < 8; j++ {
-				outData[i*8+j] = float64((num & 0x80) >> 7)
-				num = num << 1 // left shift to look at next bit
+		// Packed: each bit is a value, most significant first.
+		for i, b := range src {
+			for j := range 8 {
+				out[8*i+j] = float64(b >> (7 - j) & 1)
 			}
 		}
 	}
-	return outData
+	return dst
+}
+
+// widen reads len(out) little-endian values of type T from src. It views src as
+// a []T instead of decoding each value, which is about twice as fast and is
+// safe on the little-endian machines SDS runs on.
+func widen[T int8 | int16 | int32 | float32 | float64](out []float64, src []byte) {
+	if len(out) == 0 {
+		return
+	}
+	for i, v := range unsafe.Slice((*T)(unsafe.Pointer(&src[0])), len(out)) {
+		out[i] = float64(v)
+	}
 }

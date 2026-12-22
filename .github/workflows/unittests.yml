@@ -2,28 +2,66 @@ name: Build and Unit Tests
 
 on:
   push:
-    branches: [ master ]
+    branches: [ master, refactor ]
   pull_request:
-    branches: [ master ]
+
+permissions:
+  contents: read
 
 jobs:
 
-  build:
-    name: Build and Test
+  go:
+    name: Go
     runs-on: ubuntu-latest
     steps:
 
-    - name: Set up Go 1.16
-      uses: actions/setup-go@v2
-      with:
-        go-version: ^1.16
-      id: go
+    - name: Check out code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-    - name: Check out code into the Go module directory
-      uses: actions/checkout@v2
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: '1.26'
+        cache-dependency-path: go.sum
 
     - name: Build
       run: make sds
 
+    - name: Vet
+      run: make vet
+
+    - name: Lint
+      run: |
+        go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+        make lint
+
     - name: Test
-      run: go test -v tests/
+      run: make test-race
+
+  ui:
+    name: UI
+    runs-on: ubuntu-latest
+    steps:
+
+    - name: Check out code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: '1.26'
+        cache-dependency-path: go.sum
+
+    - name: Set up Node
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '22'
+
+    - name: Test
+      run: make test-ui
+
+    - name: Build the server with the UI
+      run: make sds-ui
+
+    - name: Test serving the UI
+      run: go test -tags ui ./ui

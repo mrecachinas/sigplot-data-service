@@ -20,7 +20,7 @@ The URL for this service is `<host:port>/sds/<mode>/<ModeSpecificURL>/<LocationN
 ### File System Mode
 
 * `fs` is filesystem mode. It does not have any mode Specific URL options. This mode interacts with files, directories or location details. 
-*  `<host:port>/sds/fs/` - With no location name given it will list the contents of the locaiton configuration
+*  `<host:port>/sds/fs/` - With no location name given it will list the names and types of the configured locations
 *  `<host:port>/sds/fs/<locationName>/path/to` - with a directory given it will list the contents of that directory 
 *  `<host:port>/sds/fs/<locationName>/path/to/filename` - Will return the raw contents of a file on disk
 
@@ -47,11 +47,11 @@ The url for RDS mode is `<host:port>/sds/rds/x1/y1/x2/y2/outxsize/outysize?<opti
 * `outysize` - y size of the data output 
 
 Optional Query Parameters:
-* `transform` - transform to use to down sample data. Possible options are "max", "min", "mean", "first", "absmax". Default is "first".
-* `cxmode` -  Options are "mag", "phase", "real", "imag", "10log", "20log". Default is "mag".
+* `transform` - transform to use to down sample data. Possible options are "max", "min", "mean", "first", "absmax". Default is "first", which is also the fastest since it only reads the lines it draws.
+* `cxmode` - Options are "Ma" (magnitude), "Ph" (phase), "Re" (real), "Im" (imaginary), "Lo" (10 log), "L2" (20 log) and "IR" (magnitude for complex data, unchanged for real data). Default is "Re".
 * `outfmt` -  Used to change the output format from what the input file was. Options are "SB", "SI", "SL", "SF", "SD", "RGBA". Type conversion support is limited, does not scale data, trucates decimal. In the case of "RGBA" the value is converted to a RGB value using the colormap and an alpha of 255. Default mode is RGBA.
-* `colormap` - Color map names. Currently support "Greyscale", "RampColormap", "ColorWheel", "Spectrum". Default is "RampColormap".
-* `zmin` - Value used for RGB mode and sets the minimum value for the color map. If not given the service will find the min and max values from the file and use those values. If the file is larger than 32000 bytes then it will estimate the max and min value based on the first line, the second line, and evenly spaced lines through the middle of the file. 
+* `colormap` - Color map names. Currently support "Greyscale", "Ramp Colormap", "Color Wheel", "Spectrum", "calewhite", "HotDesat" and "Sunset". The spaces are optional. Default is "Ramp Colormap".
+* `zmin` - Value used for RGB mode and sets the minimum value for the color map. If not given, or if `zmax` isn't, the service will find the min and max values from the file and use those values. If the file is larger than `--max-bytes-zmin-zmax` (4 MB by default) then it will estimate the min and max from evenly spaced lines, including the first and the last. 
 * `zmax` - Value used for RGB mode and sets the maximum value for the color map. Defaults as describe for zmin.
 * `subsize` - x file size or subsize can be given. This can be used for type 1000 files to interupt them as 2D or to override the subsize that is in a type 2000 file. Default is to use the subsize from the file header. 
   
@@ -92,6 +92,8 @@ make sds-ui    # build the API server with the UI embedded at /sigplot/ui/
 make docker    # build the sds:0.7 Docker image
 make test      # run Go tests
 make test-race # run Go tests with the race detector
+make test-ui   # run UI tests
+make lint      # run golangci-lint
 make test-fuzz # run each fuzz target
 make clean
 ```

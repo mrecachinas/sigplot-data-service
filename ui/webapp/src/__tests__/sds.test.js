@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { getLocations, getFiles, getFileUrl, isBlueFile } from '../api/sds';
+import { getLocations, getFiles, getFileSize, getFileUrl, isBlueFile } from '../api/sds';
 
 describe('SDS API', () => {
   beforeEach(() => {
@@ -70,6 +70,18 @@ describe('SDS API', () => {
       );
       await expect(getFiles('TestDir')).rejects.toThrow('500');
     });
+  });
+
+  it('gets a file size without downloading the file', async () => {
+    global.fetch = vi.fn(() =>
+      Promise.resolve({ ok: true, headers: new Headers({ 'Content-Length': '64000000' }) })
+    );
+
+    await expect(getFileSize('/sds/fs/A/big.tmp')).resolves.toBe(64e6);
+    expect(fetch).toHaveBeenCalledWith(
+      '/sds/fs/A/big.tmp',
+      expect.objectContaining({ method: 'HEAD' })
+    );
   });
 
   describe('getFileUrl', () => {

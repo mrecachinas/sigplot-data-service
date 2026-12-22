@@ -418,7 +418,7 @@ button {
   overflow: hidden;
 }
 
-.plot-card-error {
+.plot-card-overlay {
   position: absolute;
   inset: 0;
   z-index: 2;
@@ -428,8 +428,12 @@ button {
   justify-content: center;
   gap: 8px;
   background: rgba(0, 0, 0, 0.75);
-  color: var(--danger);
+  color: var(--text-muted);
   font-size: 13px;
+}
+
+.plot-card-error {
+  color: var(--danger);
 }
 
 /* ---------- Empty state ---------- */

@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
-	"io/ioutil"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"testing"
 
@@ -40,13 +40,7 @@ func newTestAPI(t *testing.T) *api.API {
 func newTestServer(t *testing.T) (*echo.Echo, *api.API) {
 	a := newTestAPI(t)
 	e := echo.New()
-	e.GET("/sds/fs", a.GetFileLocations)
-	e.GET("/sds/fs/:location", a.GetFileOrDirectory)
-	e.GET("/sds/fs/:location/*", a.GetFileOrDirectory)
-	e.GET("/sds/hdr/:location/*", a.GetBluefileHeader)
-	e.GET("/sds/rdstile/:tileXsize/:tileYsize/:decXMode/:decYMode/:tileX/:tileY/:location/*", a.GetRDSTile)
-	e.GET("/sds/:cuttype/:x1/:y1/:x2/:y2/:outxsize/:outysize/:location/*", a.GetRDSXYCut)
-	e.GET("/sds/lds/:x1/:x2/:outxsize/:outzsize/:location/*", a.GetLDS)
+	a.Routes(e)
 	return e, a
 }
 
@@ -87,7 +81,7 @@ func checkfiles(t *testing.T, returnBytes []byte, dir string) {
 	if marshalError != nil {
 		t.Errorf("File List Returned did not unmarshal to the correct type")
 	}
-	files, err := ioutil.ReadDir(dir)
+	files, err := os.ReadDir(dir)
 	if err != nil {
 		t.Errorf("Error Reading directory %s", dir)
 	}
@@ -97,7 +91,7 @@ func checkfiles(t *testing.T, returnBytes []byte, dir string) {
 		for _, jsonfile := range fileDetails {
 			if osfile.Name() == jsonfile.Filename {
 				found = true
-				if (osfile.IsDir() || jsonfile.Type == "directory") && !(osfile.IsDir() && jsonfile.Type == "directory") {
+				if osfile.IsDir() != (jsonfile.Type == "directory") {
 					t.Errorf("File Type not correct. For file %v", osfile.Name())
 				}
 			}
@@ -323,7 +317,7 @@ func BaseicRDSHandler(t *testing.T, filename string, x1, y1, x2, y2, outxsize, o
 	if len(rec.Body.Bytes()) != len(expectedReturn) {
 		t.Errorf("Did not get correct length return. Got %v expected %v", len(rec.Body.Bytes()), len(expectedReturn))
 	}
-	var testFail bool = false
+	testFail := false
 	for i := 0; i < len(rec.Body.Bytes()) && i < len(expectedReturn); i++ {
 		if rec.Body.Bytes()[i] != expectedReturn[i] {
 			testFail = true
@@ -355,7 +349,7 @@ func BaseicRDSHandlerSubsize(t *testing.T, filename string, x1, y1, x2, y2, outx
 	if len(rec.Body.Bytes()) != len(expectedReturn) {
 		t.Errorf("Did not get correct length return. Got %v expected %v", len(rec.Body.Bytes()), len(expectedReturn))
 	}
-	var testFail bool = false
+	testFail := false
 	for i := 0; i < len(rec.Body.Bytes()) && i < len(expectedReturn); i++ {
 		if rec.Body.Bytes()[i] != expectedReturn[i] {
 			testFail = true
@@ -386,7 +380,7 @@ func BaseicRDSxCutHandler(t *testing.T, filename, mode string, x1, y1, x2, y2, o
 	if len(rec.Body.Bytes()) != len(expectedReturn) {
 		t.Errorf("Did not get correct length return. Got %v expected %v", len(rec.Body.Bytes()), len(expectedReturn))
 	}
-	var testFail bool = false
+	testFail := false
 	for i := 0; i < len(rec.Body.Bytes()) && i < len(expectedReturn); i++ {
 		if rec.Body.Bytes()[i] != expectedReturn[i] {
 			testFail = true
@@ -418,7 +412,7 @@ func BaseicLDSHandler(t *testing.T, filename string, x1, x2, outxsize, outzsize 
 	if len(rec.Body.Bytes()) != len(expectedReturn) {
 		t.Errorf("Did not get correct length return. Got %v expected %v", len(rec.Body.Bytes()), len(expectedReturn))
 	}
-	var testFail bool = false
+	testFail := false
 	for i := 0; i < len(rec.Body.Bytes()) && i < len(expectedReturn); i++ {
 		if rec.Body.Bytes()[i] != expectedReturn[i] {
 			testFail = true
@@ -489,13 +483,14 @@ func makeTileExpectedData(size, tileXsize, tileYsize, tileX, tileY int) []byte {
 func make1DExpectedData(mode string, size, line, outxsize, outzsize, zmin, zmax int) []byte {
 
 	var wholefile []byte
-	if mode == "xcut" {
+	switch mode {
+	case "xcut":
 		wholefile = makeWholeExpectedData(size)
-	} else if mode == "line" {
+	case "line":
 		wholefile = makeLineExpectedData()
 		line = 0
 		size = 500
-	} else if mode == "ycut" {
+	case "ycut":
 		wholefile = makeYcutExpectedData(size, line)
 		line = 0
 	}
@@ -510,7 +505,7 @@ func make1DExpectedData(mode string, size, line, outxsize, outzsize, zmin, zmax 
 		// If the thinned array does not already have two values in it then append this value.
 		if len(xslice) >= 1 {
 			//If this value is not duplicate to the last then append it.
-			if !(xslice[len(xslice)-1] == xpixel && zslice[len(zslice)-1] == zpixel) {
+			if xslice[len(xslice)-1] != xpixel || zslice[len(zslice)-1] != zpixel {
 				xslice = append(xslice, xpixel)
 				zslice = append(zslice, zpixel)
 			}
@@ -554,7 +549,7 @@ func makeLineExpectedData() []byte {
 func makeYcutExpectedData(size, line int) []byte {
 	expectedReturn := make([]byte, size)
 
-	var middleValue byte = uint8(line / (size / 10))
+	middleValue := uint8(line / (size / 10))
 
 	for i := 0; i < 10; i++ {
 		expectedReturn[i] = 0

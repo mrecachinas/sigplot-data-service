@@ -26,14 +26,19 @@ vi.mock('../components/DataTree', () => ({
   ),
 }));
 
+const viewer = vi.hoisted(() => ({ error: null }));
+
 vi.mock('../components/SigPlotViewer', () => ({
-  default: ({ rawHref, sdsHref, fileName }) => (
-    <div>
-      <output data-testid="raw-href">{rawHref || ''}</output>
-      <output data-testid="sds-href">{sdsHref || ''}</output>
-      <output data-testid="file-name">{fileName || ''}</output>
-    </div>
-  ),
+  default: ({ rawHref, sdsHref, fileName }) => {
+    if (viewer.error) throw viewer.error;
+    return (
+      <div>
+        <output data-testid="raw-href">{rawHref || ''}</output>
+        <output data-testid="sds-href">{sdsHref || ''}</output>
+        <output data-testid="file-name">{fileName || ''}</output>
+      </div>
+    );
+  },
 }));
 
 // Node 25+ exposes its own (unconfigured) localStorage global that shadows
@@ -59,6 +64,7 @@ class MemoryStorage {
 describe('App', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    viewer.error = null;
     Object.defineProperty(window, 'localStorage', {
       configurable: true,
       value: new MemoryStorage(),
@@ -91,6 +97,20 @@ describe('App', () => {
     const status = within(screen.getByRole('main')).getByRole('status');
     expect(status).toHaveTextContent('No file selected');
     expect(status).toHaveTextContent('Open a location in the sidebar');
+  });
+
+  it('keeps the file browser when the plots fail to load', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    viewer.error = new Error('chunk not found');
+    getLocations.mockResolvedValue(['TestDir']);
+
+    render(<App />);
+    const file = await screen.findByRole('button', { name: 'TestDir/folder/data.tmp' });
+    fireEvent.click(file);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load the plots');
+    expect(file).toBeInTheDocument();
+    log.mockRestore();
   });
 
   it('shows a retryable locations error', async () => {
