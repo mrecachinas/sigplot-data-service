@@ -4,15 +4,20 @@ import { render, fireEvent, screen } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import FileBrowser from '../components/FileBrowser';
 
+const tree = vi.hoisted(() => ({ error: null }));
+
 vi.mock('../components/DataTree', () => ({
-  default: ({ locations, onSelectFile }) => (
-    <div data-testid="data-tree">
-      {locations.join(',')}
-      <button type="button" onClick={() => onSelectFile({ location: 'A', path: 'x.tmp' })}>
-        pick
-      </button>
-    </div>
-  ),
+  default: ({ locations, onSelectFile }) => {
+    if (tree.error) throw tree.error;
+    return (
+      <div data-testid="data-tree">
+        {locations.join(',')}
+        <button type="button" onClick={() => onSelectFile({ location: 'A', path: 'x.tmp' })}>
+          pick
+        </button>
+      </div>
+    );
+  },
 }));
 
 const defaultProps = {
@@ -30,6 +35,18 @@ describe('FileBrowser', () => {
     expect(await screen.findByTestId('data-tree')).toHaveTextContent('A,B');
     fireEvent.click(screen.getByRole('button', { name: 'pick' }));
     expect(onSelectFile).toHaveBeenCalledWith({ location: 'A', path: 'x.tmp' });
+  });
+
+  it('offers a reload when the tree fails to load', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    tree.error = new Error('chunk not found');
+
+    render(<FileBrowser {...defaultProps} />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load the file browser.');
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument();
+    tree.error = null;
+    log.mockRestore();
   });
 
   it('shows a loading state while locations load', () => {

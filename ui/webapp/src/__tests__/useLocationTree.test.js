@@ -71,7 +71,7 @@ describe('useLocationTree', () => {
     );
   });
 
-  it('fetches locations and folders only when first expanded', async () => {
+  it('fetches locations and folders only when they are expanded', async () => {
     const model = makeModel();
     const locations = ['A', 'B'];
     const list = vi.fn(async (location, path) => {
@@ -89,12 +89,60 @@ describe('useLocationTree', () => {
     act(() => model.getItem('B/sub/').expand());
     await waitFor(() => expect(model.getItem('B/sub/deep.tmp')).not.toBeNull());
     expect(list).toHaveBeenLastCalledWith('B', 'sub', expect.any(Object));
-
-    act(() => {
-      model.getItem('B/sub/').collapse();
-      model.getItem('B/sub/').expand();
-    });
     expect(list).toHaveBeenCalledTimes(3);
+  });
+
+  it('brings a folder and the open ones inside it up to date when it is opened again', async () => {
+    const model = makeModel();
+    const locations = ['Loc'];
+    const disk = {
+      '': [dir('kept'), dir('gone'), file('old.tmp')],
+      kept: [file('deep.tmp')],
+      gone: [file('lost.tmp')],
+    };
+    const list = vi.fn(async (_location, path) => disk[path]);
+    renderHook(() => useLocationTree(model, locations, list));
+    await waitFor(() => expect(model.getItem('Loc/gone/')).not.toBeNull());
+    act(() => {
+      model.getItem('Loc/kept/').expand();
+      model.getItem('Loc/gone/').expand();
+    });
+    await waitFor(() => expect(model.getItem('Loc/gone/lost.tmp')).not.toBeNull());
+
+    disk[''] = [dir('kept'), file('new.tmp')];
+    disk.kept = [file('deep.tmp'), file('deeper.tmp')];
+    delete disk.gone;
+    list.mockClear();
+    act(() => {
+      model.getItem('Loc/').collapse();
+      model.getItem('Loc/').expand();
+    });
+
+    await waitFor(() =>
+      expect(visiblePaths(model)).toEqual([
+        'Loc/',
+        'Loc/kept/',
+        'Loc/kept/deep.tmp',
+        'Loc/kept/deeper.tmp',
+        'Loc/new.tmp',
+      ])
+    );
+    expect(list.mock.calls.map(([, path]) => path)).toEqual(['', 'kept']);
+  });
+
+  it('does not reload folders that a search expands', async () => {
+    const model = makeModel();
+    const locations = ['Loc'];
+    const list = vi.fn().mockResolvedValue([file('needle.tmp')]);
+    renderHook(() => useLocationTree(model, locations, list));
+    await waitFor(() => expect(model.getItem('Loc/needle.tmp')).not.toBeNull());
+    act(() => model.getItem('Loc/').collapse());
+
+    act(() => model.setSearch('needle'));
+    expect(model.getItem('Loc/').isExpanded()).toBe(true);
+    act(() => model.setSearch(null));
+
+    expect(list).toHaveBeenCalledTimes(1);
   });
 
   it('collapses a folder that fails to load so expanding retries it', async () => {
@@ -117,6 +165,45 @@ describe('useLocationTree', () => {
 
     await waitFor(() => expect(model.getItem('Loc/sub/ok.tmp')).not.toBeNull());
     expect(result.current.folderError).toBeNull();
+  });
+
+  it('does not retry a folder on its own when it fails during a search', async () => {
+    const model = makeModel();
+    const locations = ['Loc'];
+    const list = vi.fn(async (_location, path) => {
+      if (path === '') return [dir('sub')];
+      throw new Error('boom');
+    });
+    const { result } = renderHook(() => useLocationTree(model, locations, list));
+    await waitFor(() => expect(model.getItem('Loc/sub/')).not.toBeNull());
+
+    act(() => model.setSearch('sub')); // expands it, and collapse() has no effect until it ends
+    await waitFor(() => expect(result.current.folderError).toBe('Loc/sub/'));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops the error of a folder that turns out to be gone', async () => {
+    const model = makeModel();
+    const locations = ['Loc'];
+    let listing = [dir('gone')];
+    const list = vi.fn(async (_location, path) => {
+      if (path === '') return listing;
+      throw new Error('404');
+    });
+    const { result } = renderHook(() => useLocationTree(model, locations, list));
+    await waitFor(() => expect(model.getItem('Loc/gone/')).not.toBeNull());
+    act(() => model.getItem('Loc/gone/').expand());
+    await waitFor(() => expect(result.current.folderError).toBe('Loc/gone/'));
+
+    listing = [];
+    act(() => {
+      model.getItem('Loc/').collapse();
+      model.getItem('Loc/').expand();
+    });
+
+    await waitFor(() => expect(result.current.folderError).toBeNull());
   });
 
   it('reports a location that fails to load', async () => {

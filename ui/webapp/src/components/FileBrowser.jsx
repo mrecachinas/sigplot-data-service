@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useEffect } from 'react';
+import ErrorBoundary from './ErrorBoundary';
 
 // @pierre/trees is the largest dependency in the app; load it in its own
 // chunk so the shell paints without waiting for it.
@@ -24,9 +25,20 @@ export default function FileBrowser({ locations, locationsStatus, onRetryLocatio
     );
   } else if (locationList.length > 0) {
     body = (
-      <Suspense fallback={<p className="notice">Loading files...</p>}>
-        <DataTree locations={locationList} onSelectFile={onSelectFile} />
-      </Suspense>
+      <ErrorBoundary
+        fallback={
+          <div className="notice notice-error" role="alert">
+            <span>Failed to load the file browser.</span>
+            <button type="button" className="text-btn" onClick={() => window.location.reload()}>
+              Reload
+            </button>
+          </div>
+        }
+      >
+        <Suspense fallback={<p className="notice">Loading files...</p>}>
+          <DataTree locations={locationList} onSelectFile={onSelectFile} />
+        </Suspense>
+      </ErrorBoundary>
     );
   } else if (locationsStatus === 'success') {
     body = <p className="notice">No locations configured</p>;
